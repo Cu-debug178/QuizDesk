@@ -1,0 +1,818 @@
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufReader, Read},
+    path::Path,
+};
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::models::*;
+
+const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
+const LEGACY_SEED: &str = include_str!("../resources/legacy-question-bank.json");
+const UUID_NAMESPACE: Uuid = Uuid::from_u128(0x7db568c6_4a78_4b83_aee5_d616c58a57d8);
+
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("invalid bundled seed: {0}")]
+    Seed(#[from] serde_json::Error),
+    #[error("file operation failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Validation(String),
+}
+
+pub type AppResult<T> = Result<T, AppError>;
+
+pub struct Database {
+    connection: Connection,
+}
+
+impl Database {
+    pub fn open(path: &Path, resource_dir: Option<&Path>, data_dir: &Path) -> AppResult<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let connection = Connection::open(path)?;
+        let mut database = Self { connection };
+        database.configure()?;
+        database.migrate()?;
+        database.seed(resource_dir, data_dir)?;
+        Ok(database)
+    }
+
+    #[cfg(test)]
+    pub fn in_memory() -> AppResult<Self> {
+        let connection = Connection::open_in_memory()?;
+        let mut database = Self { connection };
+        database.configure()?;
+        database.migrate()?;
+        database.seed(None, Path::new("seed-data"))?;
+        Ok(database)
+    }
+
+    fn configure(&self) -> AppResult<()> {
+        self.connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+        )?;
+        Ok(())
+    }
+
+    fn migrate(&self) -> AppResult<()> {
+        let version: i64 = self
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < 1 {
+            let migration = format!("BEGIN IMMEDIATE;\n{MIGRATION_0001}\nCOMMIT;");
+            if let Err(error) = self.connection.execute_batch(&migration) {
+                let _ = self.connection.execute_batch("ROLLBACK;");
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn seed(&mut self, resource_dir: Option<&Path>, data_dir: &Path) -> AppResult<()> {
+        let seed: LegacySeed = serde_json::from_str(LEGACY_SEED)?;
+        if seed.schema_version != 1
+            || seed.audit.total != 374
+            || seed.audit.unique_ids != 374
+            || seed.audit.source_files != 11
+            || seed.audit.duplicate_groups != 24
+        {
+            return Err(AppError::Validation("legacy seed audit failed".into()));
+        }
+        let storage_paths = prepare_source_files(&seed, resource_dir, data_dir)?;
+        let already_seeded: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_metadata WHERE key = 'legacy_seed_v1')",
+            [],
+            |row| row.get(0),
+        )?;
+        if already_seeded {
+            let question_count: i64 =
+                self.connection
+                    .query_row("SELECT COUNT(*) FROM questions", [], |row| row.get(0))?;
+            let source_count: i64 =
+                self.connection
+                    .query_row("SELECT COUNT(*) FROM source_files", [], |row| row.get(0))?;
+            if question_count != seed.audit.total as i64
+                || source_count != seed.audit.source_files as i64
+            {
+                return Err(AppError::Validation(format!(
+                    "seeded database audit failed: expected {}/{} questions/sources, found {question_count}/{source_count}",
+                    seed.audit.total, seed.audit.source_files
+                )));
+            }
+            for source in &seed.sources {
+                self.connection.execute(
+                    "UPDATE source_files SET storage_path = ?1 WHERE id = ?2",
+                    params![storage_paths[&source.id], source.id],
+                )?;
+            }
+            return Ok(());
+        }
+        let transaction = self.connection.transaction()?;
+        insert_seed(&transaction, &seed, &storage_paths)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn bootstrap(&self) -> AppResult<BootstrapDto> {
+        let profiles = self.list_profiles()?;
+        let active_profile_id = profiles
+            .iter()
+            .find(|profile| profile.is_active)
+            .map(|profile| profile.id.clone())
+            .ok_or_else(|| AppError::Validation("no active profile".into()))?;
+        let banks = self.list_banks()?;
+        let questions = self.list_questions(&active_profile_id)?;
+        let source_file_count =
+            self.connection
+                .query_row("SELECT COUNT(*) FROM source_files", [], |row| row.get(0))?;
+        let duplicate_group_count = self.connection.query_row(
+            "SELECT COUNT(*) FROM (SELECT duplicate_fingerprint FROM questions GROUP BY duplicate_fingerprint HAVING COUNT(*) > 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(BootstrapDto {
+            profiles,
+            active_profile_id,
+            banks,
+            questions,
+            source_file_count,
+            duplicate_group_count,
+        })
+    }
+
+    pub fn create_profile(&mut self, name: &str) -> AppResult<ProfileDto> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 {
+            return Err(AppError::Validation("档案名称需为 1-40 个字符".into()));
+        }
+        let duplicate: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE lower(name) = lower(?1) AND archived_at IS NULL)",
+            [name],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(AppError::Validation("已存在同名学习档案".into()));
+        }
+        let id = Uuid::new_v4().to_string();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE profiles SET is_active = 0, updated_at = CURRENT_TIMESTAMP",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO profiles(id, name, is_active) VALUES (?1, ?2, 1)",
+            params![id, name],
+        )?;
+        tx.commit()?;
+        Ok(ProfileDto {
+            id,
+            name: name.to_owned(),
+            is_active: true,
+        })
+    }
+
+    pub fn activate_profile(&mut self, profile_id: &str) -> AppResult<()> {
+        let tx = self.connection.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 AND archived_at IS NULL)",
+            [profile_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(AppError::Validation("档案不存在".into()));
+        }
+        tx.execute("UPDATE profiles SET is_active = 0", [])?;
+        tx.execute(
+            "UPDATE profiles SET is_active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            [profile_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn list_profiles(&self) -> AppResult<Vec<ProfileDto>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, is_active FROM profiles WHERE archived_at IS NULL ORDER BY is_active DESC, created_at",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(ProfileDto {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                is_active: row.get::<_, i64>(2)? == 1,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn list_banks(&self) -> AppResult<Vec<BankDto>> {
+        let mut statement = self.connection.prepare(
+            "SELECT b.id, b.name, b.description, COUNT(q.id) FROM question_banks b LEFT JOIN questions q ON q.bank_id = b.id AND q.archived_at IS NULL WHERE b.archived_at IS NULL GROUP BY b.id ORDER BY b.created_at",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(BankDto {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                question_count: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_questions(&self, profile_id: &str) -> AppResult<Vec<QuestionDto>> {
+        let mut statement = self.connection.prepare(
+            "SELECT q.id, q.legacy_id, q.bank_id, q.source_label, sf.source_type, qo.original_number, q.question_type, q.score, q.stem, json_extract(q.answer_data, '$.raw'), q.answer_status, q.source_submitted_answer, q.explanation, COALESCE(p.attempts_count, 0), COALESCE(p.correct_count, 0), COALESCE(p.wrong_count, 0), COALESCE(p.consecutive_correct, 0), COALESCE(p.status, 'new') FROM questions q JOIN question_origins qo ON qo.question_id = q.id JOIN source_files sf ON sf.id = qo.source_file_id LEFT JOIN question_progress p ON p.question_id = q.id AND p.profile_id = ?1 WHERE q.archived_at IS NULL ORDER BY q.source_label, qo.original_number",
+        )?;
+        let mut rows = statement.query([profile_id])?;
+        let mut questions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let question_id: String = row.get(0)?;
+            let question_type: String = row.get(6)?;
+            let mut option_statement = self.connection.prepare(
+                "SELECT option_key, content FROM question_options WHERE question_id = ?1 ORDER BY position",
+            )?;
+            let options = option_statement
+                .query_map([&question_id], |option| {
+                    Ok(QuestionOptionDto {
+                        key: option.get(0)?,
+                        content: option.get(1)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            questions.push(QuestionDto {
+                id: question_id,
+                legacy_id: row.get(1)?,
+                bank_id: row.get(2)?,
+                source: row.get(3)?,
+                source_type: row.get(4)?,
+                original_number: row.get(5)?,
+                type_label: type_label(&question_type).to_owned(),
+                question_type,
+                score: row.get(7)?,
+                stem: row.get(8)?,
+                options,
+                answer: row.get(9)?,
+                answer_status: row.get(10)?,
+                student_answer: row.get(11)?,
+                analysis: row.get(12)?,
+                progress: ProgressDto {
+                    attempts: row.get(13)?,
+                    correct: row.get(14)?,
+                    wrong: row.get(15)?,
+                    consecutive_correct: row.get(16)?,
+                    status: row.get(17)?,
+                },
+            });
+        }
+        Ok(questions)
+    }
+
+    pub fn start_session(&mut self, input: StartSessionInput) -> AppResult<SessionDto> {
+        if input.question_ids.is_empty() {
+            return Err(AppError::Validation("场次至少需要一道题".into()));
+        }
+        let session_id = Uuid::new_v4().to_string();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE quiz_sessions SET status = 'abandoned', completed_at = CURRENT_TIMESTAMP WHERE profile_id = ?1 AND status = 'active'",
+            [&input.profile_id],
+        )?;
+        tx.execute(
+            "INSERT INTO quiz_sessions(id, profile_id, bank_id, mode) VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, input.profile_id, input.bank_id, input.mode],
+        )?;
+        for (position, question_id) in input.question_ids.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO session_questions(session_id, question_id, position) VALUES (?1, ?2, ?3)",
+                params![session_id, question_id, position as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(SessionDto {
+            id: session_id,
+            question_count: input.question_ids.len(),
+        })
+    }
+
+    pub fn finish_session(&mut self, input: FinishSessionInput) -> AppResult<SessionReportDto> {
+        let tx = self.connection.transaction()?;
+        let updated = tx.execute(
+            "UPDATE quiz_sessions SET status = 'completed', completed_at = CURRENT_TIMESTAMP WHERE id = ?1 AND status = 'active'",
+            [&input.session_id],
+        )?;
+        if updated == 0 {
+            let completed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quiz_sessions WHERE id = ?1 AND status = 'completed')",
+                [&input.session_id],
+                |row| row.get(0),
+            )?;
+            if !completed {
+                return Err(AppError::Validation("刷题场次不存在或已放弃".into()));
+            }
+        }
+        let question_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM session_questions WHERE session_id = ?1",
+            [&input.session_id],
+            |row| row.get(0),
+        )?;
+        let (attempts, correct, wrong, elapsed_ms): (i64, i64, i64, i64) = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(is_correct = 1), 0), COALESCE(SUM(is_correct = 0), 0), COALESCE(SUM(elapsed_ms), 0) FROM attempts WHERE session_id = ?1",
+            [&input.session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        tx.commit()?;
+        let graded = correct + wrong;
+        Ok(SessionReportDto {
+            session_id: input.session_id,
+            question_count,
+            attempts,
+            correct,
+            wrong,
+            accuracy: if graded > 0 {
+                (correct * 100) / graded
+            } else {
+                0
+            },
+            elapsed_ms,
+        })
+    }
+
+    pub fn submit_attempt(&mut self, input: SubmitAttemptInput) -> AppResult<AttemptResultDto> {
+        let (question_type, answer, answer_status, explanation): (String, String, String, String) = self.connection.query_row(
+            "SELECT question_type, json_extract(answer_data, '$.raw'), answer_status, explanation FROM questions WHERE id = ?1",
+            [&input.question_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let (is_correct, grading_method) = match input.manual_correct {
+            Some(value) => (Some(value), "manual"),
+            None if answer_status == "missing" => (None, "pending"),
+            None => (
+                Some(check_answer(&question_type, &answer, &input.user_answer)),
+                "automatic",
+            ),
+        };
+        let attempt_id = Uuid::new_v4().to_string();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO attempts(id, session_id, profile_id, question_id, user_answer, is_correct, grading_method, elapsed_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![attempt_id, input.session_id, input.profile_id, input.question_id, input.user_answer, is_correct.map(i64::from), grading_method, input.elapsed_ms.max(0)],
+        )?;
+        update_progress(&tx, &input.profile_id, &input.question_id, is_correct)?;
+        let progress = read_progress(&tx, &input.profile_id, &input.question_id)?;
+        tx.commit()?;
+        Ok(AttemptResultDto {
+            attempt_id,
+            is_correct,
+            grading_method: grading_method.into(),
+            answer,
+            answer_status,
+            explanation,
+            progress,
+        })
+    }
+
+    pub fn override_attempt(&mut self, input: OverrideAttemptInput) -> AppResult<AttemptResultDto> {
+        let (profile_id, question_id, answer, answer_status, explanation): (String, String, String, String, String) = self.connection.query_row(
+            "SELECT a.profile_id, a.question_id, json_extract(q.answer_data, '$.raw'), q.answer_status, q.explanation FROM attempts a JOIN questions q ON q.id = a.question_id WHERE a.id = ?1",
+            [&input.attempt_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "UPDATE attempts SET is_correct = ?1, grading_method = 'manual' WHERE id = ?2",
+            params![i64::from(input.is_correct), input.attempt_id],
+        )?;
+        rebuild_progress(&tx, &profile_id, &question_id, input.is_correct)?;
+        let progress = read_progress(&tx, &profile_id, &question_id)?;
+        tx.commit()?;
+        Ok(AttemptResultDto {
+            attempt_id: input.attempt_id,
+            is_correct: Some(input.is_correct),
+            grading_method: "manual".into(),
+            answer,
+            answer_status,
+            explanation,
+            progress,
+        })
+    }
+
+    pub fn set_progress_status(
+        &self,
+        profile_id: &str,
+        question_id: &str,
+        status: &str,
+    ) -> AppResult<ProgressDto> {
+        if !["new", "mastered", "weak", "mistake"].contains(&status) {
+            return Err(AppError::Validation("无效的题目状态".into()));
+        }
+        self.connection.execute(
+            "INSERT INTO question_progress(profile_id, question_id, status) VALUES (?1, ?2, ?3) ON CONFLICT(profile_id, question_id) DO UPDATE SET status = excluded.status, updated_at = CURRENT_TIMESTAMP",
+            params![profile_id, question_id, status],
+        )?;
+        read_progress(&self.connection, profile_id, question_id)
+    }
+}
+
+fn prepare_source_files(
+    seed: &LegacySeed,
+    resource_dir: Option<&Path>,
+    data_dir: &Path,
+) -> AppResult<HashMap<String, String>> {
+    let mut paths = HashMap::new();
+    for source in &seed.sources {
+        if let Some(resource_dir) = resource_dir {
+            let candidates = [
+                resource_dir
+                    .join("resources")
+                    .join("legacy-sources")
+                    .join(&source.original_name),
+                resource_dir
+                    .join("legacy-sources")
+                    .join(&source.original_name),
+            ];
+            if let Some(origin) = candidates.iter().find(|path| path.exists()) {
+                let target = data_dir
+                    .join("sources")
+                    .join(&source.sha256)
+                    .join(&source.original_name);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                if !target.exists() || file_sha256(&target)? != source.sha256 {
+                    fs::copy(origin, &target)?;
+                }
+                let actual_hash = file_sha256(&target)?;
+                if actual_hash != source.sha256 {
+                    return Err(AppError::Validation(format!(
+                        "source file hash mismatch after restore: {}",
+                        source.original_name
+                    )));
+                }
+                paths.insert(source.id.clone(), target.to_string_lossy().into_owned());
+                continue;
+            }
+            return Err(AppError::Validation(format!(
+                "bundled source file is missing: {}",
+                source.original_name
+            )));
+        }
+        paths.insert(
+            source.id.clone(),
+            format!("seed://{}", source.original_name),
+        );
+    }
+    Ok(paths)
+}
+
+fn file_sha256(path: &Path) -> AppResult<String> {
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn insert_seed(
+    tx: &Transaction<'_>,
+    seed: &LegacySeed,
+    storage_paths: &HashMap<String, String>,
+) -> AppResult<()> {
+    tx.execute(
+        "INSERT INTO profiles(id, name, is_active) VALUES (?1, ?2, 1)",
+        params![seed.default_profile.id, seed.default_profile.name],
+    )?;
+    tx.execute(
+        "INSERT INTO question_banks(id, name, description) VALUES (?1, ?2, ?3)",
+        params![seed.bank.id, seed.bank.name, seed.bank.description],
+    )?;
+    for source in &seed.sources {
+        tx.execute(
+            "INSERT INTO source_files(id, original_name, source_type, sha256, size_bytes, storage_path, parse_status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![source.id, source.original_name, source.source_type, source.sha256, source.size_bytes as i64, storage_paths[&source.id], source.parse_status],
+        )?;
+    }
+    for question in &seed.questions {
+        let id = Uuid::new_v5(&UUID_NAMESPACE, question.id.as_bytes()).to_string();
+        tx.execute(
+            "INSERT INTO questions(id, legacy_id, bank_id, source_label, question_type, stem, score, answer_data, answer_status, source_submitted_answer, explanation, duplicate_fingerprint) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![id, question.id, seed.bank.id, question.source, question.question_type, question.stem, question.score, json!({"raw": question.answer}).to_string(), question.answer_status, question.student_answer, question.analysis, question.duplicate_fingerprint],
+        )?;
+        let answer_letters = question.answer.to_uppercase();
+        for (position, option) in question.options.iter().enumerate() {
+            let key = option_key(option, position);
+            let option_id = Uuid::new_v5(
+                &UUID_NAMESPACE,
+                format!("{}:{}", question.id, key).as_bytes(),
+            )
+            .to_string();
+            let is_correct = if question.question_type == "true_false" {
+                let option_answer = option.trim_start_matches(|character: char| {
+                    character.is_ascii_alphabetic() || ".．、 ".contains(character)
+                });
+                normalize_judge(option_answer) == normalize_judge(&question.answer)
+            } else {
+                answer_letters.contains(&key)
+            };
+            tx.execute(
+                "INSERT INTO question_options(id, question_id, option_key, content, position, is_correct) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![option_id, id, key, option, position as i64, i64::from(is_correct)],
+            )?;
+        }
+        if question.question_type == "fill_blank" {
+            for (position, alias) in answer_candidates(&question.answer).iter().enumerate() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO answer_aliases(id, question_id, slot_index, answer, normalized_answer) VALUES (?1, ?2, 0, ?3, ?4)",
+                    params![Uuid::new_v4().to_string(), id, alias, normalize_free(alias)],
+                )?;
+                if position > 50 {
+                    break;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO question_origins(id, question_id, source_file_id, original_number, source_locator, raw_snapshot) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![Uuid::new_v4().to_string(), id, question.source_file_id, question.number, format!("question:{}", question.number), serde_json::to_string(question)?],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO app_metadata(key, value) VALUES ('legacy_seed_v1', ?1)",
+        [json!({"questions": seed.audit.total, "sources": seed.audit.source_files}).to_string()],
+    )?;
+    Ok(())
+}
+
+fn update_progress(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    question_id: &str,
+    correct: Option<bool>,
+) -> AppResult<()> {
+    let current = tx.query_row(
+        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
+        params![profile_id, question_id],
+        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)? }),
+    ).optional()?;
+    let mut progress = current.unwrap_or_default();
+    progress.attempts += 1;
+    match correct {
+        Some(true) => {
+            progress.correct += 1;
+            progress.consecutive_correct += 1;
+            if progress.status == "mistake" {
+                progress.status = "weak".into();
+            }
+        }
+        Some(false) => {
+            progress.wrong += 1;
+            progress.consecutive_correct = 0;
+            progress.status = "mistake".into();
+        }
+        None => {}
+    }
+    tx.execute(
+        "INSERT INTO question_progress(profile_id, question_id, attempts_count, correct_count, wrong_count, consecutive_correct, status, last_reviewed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP) ON CONFLICT(profile_id, question_id) DO UPDATE SET attempts_count = excluded.attempts_count, correct_count = excluded.correct_count, wrong_count = excluded.wrong_count, consecutive_correct = excluded.consecutive_correct, status = excluded.status, last_reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP",
+        params![profile_id, question_id, progress.attempts, progress.correct, progress.wrong, progress.consecutive_correct, progress.status],
+    )?;
+    Ok(())
+}
+
+fn read_progress(
+    connection: &Connection,
+    profile_id: &str,
+    question_id: &str,
+) -> AppResult<ProgressDto> {
+    Ok(connection.query_row(
+        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
+        params![profile_id, question_id],
+        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)? }),
+    )?)
+}
+
+fn rebuild_progress(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    question_id: &str,
+    latest_correct: bool,
+) -> AppResult<()> {
+    let mut statement = tx.prepare(
+        "SELECT is_correct FROM attempts WHERE profile_id = ?1 AND question_id = ?2 ORDER BY answered_at, id",
+    )?;
+    let results = statement
+        .query_map(params![profile_id, question_id], |row| {
+            row.get::<_, Option<bool>>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let correct = results.iter().filter(|value| **value == Some(true)).count() as i64;
+    let wrong = results
+        .iter()
+        .filter(|value| **value == Some(false))
+        .count() as i64;
+    let consecutive_correct = results
+        .iter()
+        .rev()
+        .take_while(|value| **value == Some(true))
+        .count() as i64;
+    let current_status: String = tx
+        .query_row(
+            "SELECT status FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
+            params![profile_id, question_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "new".into());
+    let status = if !latest_correct {
+        "mistake"
+    } else if current_status == "mistake" {
+        "weak"
+    } else {
+        &current_status
+    };
+    tx.execute(
+        "INSERT INTO question_progress(profile_id, question_id, attempts_count, correct_count, wrong_count, consecutive_correct, status, last_reviewed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CURRENT_TIMESTAMP) ON CONFLICT(profile_id, question_id) DO UPDATE SET attempts_count = excluded.attempts_count, correct_count = excluded.correct_count, wrong_count = excluded.wrong_count, consecutive_correct = excluded.consecutive_correct, status = excluded.status, last_reviewed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP",
+        params![profile_id, question_id, results.len() as i64, correct, wrong, consecutive_correct, status],
+    )?;
+    Ok(())
+}
+
+fn check_answer(question_type: &str, expected: &str, actual: &str) -> bool {
+    match question_type {
+        "single_choice" | "multiple_choice" => {
+            letters(expected) == letters(actual) && !letters(expected).is_empty()
+        }
+        "true_false" => normalize_judge(expected) == normalize_judge(actual),
+        _ => answer_candidates(expected)
+            .iter()
+            .any(|answer| normalize_free(answer) == normalize_free(actual)),
+    }
+}
+
+fn letters(value: &str) -> String {
+    let mut letters: Vec<char> = value
+        .to_uppercase()
+        .chars()
+        .filter(|character| character.is_ascii_alphabetic())
+        .collect();
+    letters.sort_unstable();
+    letters.dedup();
+    letters.into_iter().collect()
+}
+
+fn normalize_judge(value: &str) -> String {
+    match value.trim().to_lowercase().as_str() {
+        "对" | "正确" | "true" | "t" => "对".into(),
+        "错" | "错误" | "false" | "f" => "错".into(),
+        other => other.into(),
+    }
+}
+
+fn normalize_free(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .filter(|character| !character.is_whitespace() && !";；,，.。．".contains(*character))
+        .collect()
+}
+
+fn answer_candidates(answer: &str) -> Vec<String> {
+    let cleaned = answer.replace("(1)", "").replace("（1）", "");
+    let mut values = vec![cleaned.trim().to_owned()];
+    values.extend(
+        cleaned
+            .split([';', '；', '、', '\n'])
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+    );
+    values.sort();
+    values.dedup();
+    values.retain(|value| !value.is_empty());
+    values
+}
+
+fn option_key(option: &str, position: usize) -> String {
+    option
+        .trim()
+        .chars()
+        .next()
+        .filter(|value| value.is_ascii_alphabetic())
+        .map(|value| value.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| ((b'A' + position as u8) as char).to_string())
+}
+
+fn type_label(question_type: &str) -> &'static str {
+    match question_type {
+        "single_choice" => "单选题",
+        "multiple_choice" => "多选题",
+        "true_false" => "判断题",
+        "fill_blank" => "填空题",
+        _ => "未知题型",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_is_idempotent_and_complete() {
+        let mut database = Database::in_memory().unwrap();
+        database.seed(None, Path::new("seed-data")).unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        assert_eq!(bootstrap.questions.len(), 374);
+        assert_eq!(bootstrap.source_file_count, 11);
+        assert_eq!(bootstrap.duplicate_group_count, 24);
+        assert_eq!(bootstrap.profiles.len(), 1);
+        let correct_judge_options: i64 = database
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM question_options o JOIN questions q ON q.id = o.question_id WHERE q.question_type = 'true_false' AND o.is_correct = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(correct_judge_options, 120);
+    }
+
+    #[test]
+    fn grading_handles_core_question_types() {
+        assert!(check_answer("single_choice", "C", "c"));
+        assert!(check_answer("multiple_choice", "AC", "C, A"));
+        assert!(check_answer("true_false", "正确", "对"));
+        assert!(check_answer(
+            "fill_blank",
+            "(1) include;\"include\"",
+            "include"
+        ));
+        assert!(!check_answer("fill_blank", "include", "forward"));
+    }
+
+    #[test]
+    fn manual_override_updates_one_attempt_and_profiles_are_isolated() {
+        let mut database = Database::in_memory().unwrap();
+        let first_bootstrap = database.bootstrap().unwrap();
+        let profile_id = first_bootstrap.active_profile_id;
+        let bank_id = first_bootstrap.banks[0].id.clone();
+        let question_id = first_bootstrap.questions[0].id.clone();
+        let session = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id,
+                mode: "quiz".into(),
+                question_ids: vec![question_id.clone()],
+            })
+            .unwrap();
+        let session_id = session.id.clone();
+        let attempt = database
+            .submit_attempt(SubmitAttemptInput {
+                session_id,
+                profile_id: profile_id.clone(),
+                question_id: question_id.clone(),
+                user_answer: "A".into(),
+                elapsed_ms: 1200,
+                manual_correct: Some(false),
+            })
+            .unwrap();
+        let corrected = database
+            .override_attempt(OverrideAttemptInput {
+                attempt_id: attempt.attempt_id,
+                is_correct: true,
+            })
+            .unwrap();
+        assert_eq!(corrected.progress.attempts, 1);
+        assert_eq!(corrected.progress.correct, 1);
+        assert_eq!(corrected.progress.wrong, 0);
+        let report = database
+            .finish_session(FinishSessionInput {
+                session_id: session.id,
+            })
+            .unwrap();
+        assert_eq!(report.attempts, 1);
+        assert_eq!(report.correct, 1);
+        assert_eq!(report.wrong, 0);
+
+        let second = database.create_profile("第二档案").unwrap();
+        assert!(database.create_profile("第二档案").is_err());
+        let second_questions = database.list_questions(&second.id).unwrap();
+        assert_eq!(second_questions[0].progress.attempts, 0);
+        database.activate_profile(&profile_id).unwrap();
+        let first_questions = database.list_questions(&profile_id).unwrap();
+        assert_eq!(first_questions[0].progress.attempts, 1);
+    }
+}

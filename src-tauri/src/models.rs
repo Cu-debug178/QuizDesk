@@ -1,0 +1,209 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacySeed {
+    pub schema_version: u32,
+    pub bank: SeedBank,
+    pub default_profile: SeedProfile,
+    pub sources: Vec<SeedSource>,
+    pub questions: Vec<SeedQuestion>,
+    pub audit: SeedAudit,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SeedBank {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SeedProfile {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedSource {
+    pub id: String,
+    pub original_name: String,
+    pub source_type: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub parse_status: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedQuestion {
+    pub id: String,
+    pub source: String,
+    pub source_type: String,
+    pub number: i64,
+    #[serde(rename = "type")]
+    pub type_label: String,
+    pub score: Option<f64>,
+    pub stem: String,
+    pub options: Vec<String>,
+    pub answer: String,
+    pub answer_source: String,
+    pub student_answer: String,
+    pub analysis: String,
+    pub question_type: String,
+    pub answer_status: String,
+    pub source_file_id: String,
+    pub duplicate_fingerprint: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedAudit {
+    pub total: usize,
+    pub unique_ids: usize,
+    pub source_files: usize,
+    pub duplicate_groups: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDto {
+    pub id: String,
+    pub name: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BankDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub question_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOptionDto {
+    pub key: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressDto {
+    pub attempts: i64,
+    pub correct: i64,
+    pub wrong: i64,
+    pub consecutive_correct: i64,
+    pub status: String,
+}
+
+impl Default for ProgressDto {
+    fn default() -> Self {
+        Self {
+            attempts: 0,
+            correct: 0,
+            wrong: 0,
+            consecutive_correct: 0,
+            status: "new".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionDto {
+    pub id: String,
+    pub legacy_id: String,
+    pub bank_id: String,
+    pub source: String,
+    pub source_type: String,
+    pub original_number: i64,
+    pub question_type: String,
+    pub type_label: String,
+    pub score: Option<f64>,
+    pub stem: String,
+    pub options: Vec<QuestionOptionDto>,
+    pub answer: String,
+    pub answer_status: String,
+    pub student_answer: String,
+    pub analysis: String,
+    pub progress: ProgressDto,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapDto {
+    pub profiles: Vec<ProfileDto>,
+    pub active_profile_id: String,
+    pub banks: Vec<BankDto>,
+    pub questions: Vec<QuestionDto>,
+    pub source_file_count: i64,
+    pub duplicate_group_count: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSessionInput {
+    pub profile_id: String,
+    pub bank_id: String,
+    pub mode: String,
+    pub question_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDto {
+    pub id: String,
+    pub question_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishSessionInput {
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReportDto {
+    pub session_id: String,
+    pub question_count: i64,
+    pub attempts: i64,
+    pub correct: i64,
+    pub wrong: i64,
+    pub accuracy: i64,
+    pub elapsed_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitAttemptInput {
+    pub session_id: String,
+    pub profile_id: String,
+    pub question_id: String,
+    pub user_answer: String,
+    pub elapsed_ms: i64,
+    pub manual_correct: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptResultDto {
+    pub attempt_id: String,
+    pub is_correct: Option<bool>,
+    pub grading_method: String,
+    pub answer: String,
+    pub answer_status: String,
+    pub explanation: String,
+    pub progress: ProgressDto,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverrideAttemptInput {
+    pub attempt_id: String,
+    pub is_correct: bool,
+}

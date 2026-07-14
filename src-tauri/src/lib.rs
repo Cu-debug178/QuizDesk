@@ -1,0 +1,47 @@
+mod commands;
+mod db;
+mod models;
+
+use std::sync::Mutex;
+
+use commands::AppState;
+use db::Database;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                )?;
+            }
+            let data_dir = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let resource_dir = app.path().resource_dir()?;
+            let database = Database::open(
+                &data_dir.join("quizdesk.sqlite3"),
+                Some(&resource_dir),
+                &data_dir,
+            )?;
+            app.manage(AppState {
+                database: Mutex::new(database),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap,
+            commands::create_profile,
+            commands::activate_profile,
+            commands::start_session,
+            commands::finish_session,
+            commands::submit_attempt,
+            commands::override_attempt,
+            commands::set_progress_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
