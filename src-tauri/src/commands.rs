@@ -57,6 +57,16 @@ pub fn start_session(
 }
 
 #[tauri::command]
+pub fn set_session_position(
+    input: SetSessionPositionInput,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    with_database(state, |database| {
+        database.set_session_position(&input.session_id, &input.profile_id, input.position)
+    })
+}
+
+#[tauri::command]
 pub fn finish_session(
     input: FinishSessionInput,
     state: State<'_, AppState>,

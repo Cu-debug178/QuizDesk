@@ -38,6 +38,7 @@ pub fn run() {
             commands::activate_profile,
             commands::save_preferences,
             commands::start_session,
+            commands::set_session_position,
             commands::finish_session,
             commands::submit_attempt,
             commands::override_attempt,

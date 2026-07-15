@@ -458,17 +458,36 @@ impl Database {
             return Ok(None);
         };
         let mut statement = self.connection.prepare(
-            "SELECT question_id FROM session_questions WHERE session_id = ?1 ORDER BY position",
+            "SELECT question_id, option_order_json
+             FROM session_questions WHERE session_id = ?1 ORDER BY position",
         )?;
-        let question_ids = statement
-            .query_map([&id], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = statement.query_map([&id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut questions = Vec::new();
+        for row in rows {
+            let (question_id, raw_order) = row?;
+            let mut option_order = serde_json::from_str::<Vec<String>>(&raw_order)?;
+            if option_order.is_empty() {
+                let mut option_statement = self.connection.prepare(
+                    "SELECT option_key FROM question_options WHERE question_id = ?1 ORDER BY position",
+                )?;
+                option_order = option_statement
+                    .query_map([&question_id], |option| option.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            validate_option_order(&self.connection, &question_id, &option_order)?;
+            questions.push(SessionQuestionDto {
+                question_id,
+                option_order,
+            });
+        }
         Ok(Some(ActiveSessionDto {
             id,
             bank_id,
             mode,
             current_position,
-            question_ids,
+            questions,
         }))
     }
 
@@ -510,30 +529,90 @@ impl Database {
     }
 
     pub fn start_session(&mut self, input: StartSessionInput) -> AppResult<SessionDto> {
-        if input.question_ids.is_empty() {
+        if input.questions.is_empty() {
             return Err(AppError::Validation("场次至少需要一道题".into()));
+        }
+        if !matches!(input.mode.as_str(), "quiz" | "study" | "mistakes") {
+            return Err(AppError::Validation("刷题模式无效".into()));
         }
         let session_id = Uuid::new_v4().to_string();
         let tx = self.connection.transaction()?;
-        tx.execute(
-            "UPDATE quiz_sessions SET status = 'abandoned', completed_at = CURRENT_TIMESTAMP WHERE profile_id = ?1 AND status = 'active'",
+        let has_active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM quiz_sessions WHERE profile_id = ?1 AND status = 'active')",
             [&input.profile_id],
+            |row| row.get(0),
         )?;
+        if has_active && !input.replace_active {
+            return Err(AppError::Validation("当前档案存在未完成场次".into()));
+        }
+        if has_active {
+            tx.execute(
+                "UPDATE quiz_sessions SET status = 'abandoned', completed_at = CURRENT_TIMESTAMP WHERE profile_id = ?1 AND status = 'active'",
+                [&input.profile_id],
+            )?;
+        }
+        let mut seen_questions = HashSet::new();
+        for question in &input.questions {
+            if !seen_questions.insert(question.question_id.as_str()) {
+                return Err(AppError::Validation("同一场次不能重复包含题目".into()));
+            }
+            let belongs_to_bank: bool = tx.query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM questions
+                   WHERE id = ?1 AND bank_id = ?2 AND archived_at IS NULL
+                 )",
+                params![question.question_id, input.bank_id],
+                |row| row.get(0),
+            )?;
+            if !belongs_to_bank {
+                return Err(AppError::Validation(format!(
+                    "题目 {} 不属于当前题库",
+                    question.question_id
+                )));
+            }
+            validate_option_order(&tx, &question.question_id, &question.option_order)?;
+        }
         tx.execute(
             "INSERT INTO quiz_sessions(id, profile_id, bank_id, mode) VALUES (?1, ?2, ?3, ?4)",
             params![session_id, input.profile_id, input.bank_id, input.mode],
         )?;
-        for (position, question_id) in input.question_ids.iter().enumerate() {
+        for (position, question) in input.questions.iter().enumerate() {
+            let option_order_json = serde_json::to_string(&question.option_order)?;
             tx.execute(
-                "INSERT INTO session_questions(session_id, question_id, position) VALUES (?1, ?2, ?3)",
-                params![session_id, question_id, position as i64],
+                "INSERT INTO session_questions(session_id, question_id, position, option_order_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    session_id,
+                    question.question_id,
+                    position as i64,
+                    option_order_json
+                ],
             )?;
         }
         tx.commit()?;
         Ok(SessionDto {
             id: session_id,
-            question_count: input.question_ids.len(),
+            question_count: input.questions.len(),
         })
+    }
+
+    pub fn set_session_position(
+        &mut self,
+        session_id: &str,
+        profile_id: &str,
+        position: i64,
+    ) -> AppResult<()> {
+        let changed = self.connection.execute(
+            "UPDATE quiz_sessions SET current_position = ?1
+             WHERE id = ?2 AND profile_id = ?3 AND status = 'active'
+               AND ?1 >= 0
+               AND ?1 < (SELECT COUNT(*) FROM session_questions WHERE session_id = ?2)",
+            params![position, session_id, profile_id],
+        )?;
+        if changed != 1 {
+            return Err(AppError::Validation("场次位置无效".into()));
+        }
+        Ok(())
     }
 
     pub fn finish_session(&mut self, input: FinishSessionInput) -> AppResult<SessionReportDto> {
@@ -653,6 +732,29 @@ impl Database {
         )?;
         read_progress(&self.connection, profile_id, question_id)
     }
+}
+
+fn validate_option_order(
+    connection: &Connection,
+    question_id: &str,
+    option_order: &[String],
+) -> AppResult<()> {
+    let mut statement = connection.prepare(
+        "SELECT option_key FROM question_options WHERE question_id = ?1 ORDER BY position",
+    )?;
+    let canonical = statement
+        .query_map([question_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut expected = canonical.clone();
+    let mut actual = option_order.to_vec();
+    expected.sort();
+    actual.sort();
+    if expected != actual || canonical.len() != option_order.len() {
+        return Err(AppError::Validation(format!(
+            "题目 {question_id} 的选项显示顺序无效"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_preferences(
@@ -1009,6 +1111,17 @@ mod tests {
         assert_eq!(preferences.key_bindings, serde_json::json!({}));
     }
 
+    fn session_question(question: &QuestionDto) -> SessionQuestionInput {
+        SessionQuestionInput {
+            question_id: question.id.clone(),
+            option_order: question
+                .options
+                .iter()
+                .map(|option| option.key.clone())
+                .collect(),
+        }
+    }
+
     #[test]
     fn migration_v2_reconciles_subjects_and_active_sessions() {
         let connection = Connection::open_in_memory().unwrap();
@@ -1329,18 +1442,23 @@ mod tests {
     fn bootstrap_reports_active_session_and_profile_stats() {
         let mut database = Database::in_memory().unwrap();
         let initial = database.bootstrap().unwrap();
-        let profile_id = initial.active_profile_id;
+        let profile_id = initial.active_profile_id.clone();
         let bank_id = initial.banks[0].id.clone();
         let first = initial.questions[0].id.clone();
         let second = initial.questions[1].id.clone();
         let third = initial.questions[2].id.clone();
         let question_ids = vec![second.clone(), first.clone()];
+        let questions = vec![
+            session_question(&initial.questions[1]),
+            session_question(&initial.questions[0]),
+        ];
         let session = database
             .start_session(StartSessionInput {
                 profile_id: profile_id.clone(),
                 bank_id: bank_id.clone(),
                 mode: "quiz".into(),
-                question_ids: question_ids.clone(),
+                replace_active: false,
+                questions,
             })
             .unwrap();
 
@@ -1377,7 +1495,14 @@ mod tests {
         assert_eq!(active.bank_id, bank_id);
         assert_eq!(active.mode, "quiz");
         assert_eq!(active.current_position, 0);
-        assert_eq!(active.question_ids, question_ids);
+        assert_eq!(
+            active
+                .questions
+                .iter()
+                .map(|question| question.question_id.clone())
+                .collect::<Vec<_>>(),
+            question_ids
+        );
         assert_eq!(bootstrap.stats.attempts, 3);
         assert_eq!(bootstrap.stats.correct, 2);
         assert_eq!(bootstrap.stats.wrong, 1);
@@ -1386,6 +1511,240 @@ mod tests {
         assert_eq!(bootstrap.stats.weak, 1);
         assert_eq!(bootstrap.stats.mistakes, 1);
         assert_eq!(bootstrap.stats.due_reviews, 1);
+    }
+
+    #[test]
+    fn session_persists_valid_option_order_and_position() {
+        let mut database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id.clone();
+        let question = bootstrap
+            .questions
+            .iter()
+            .find(|item| item.options.len() >= 4)
+            .unwrap()
+            .clone();
+        let mut reversed = question
+            .options
+            .iter()
+            .map(|option| option.key.clone())
+            .collect::<Vec<_>>();
+        reversed.reverse();
+
+        let session = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: question.bank_id,
+                mode: "quiz".into(),
+                replace_active: false,
+                questions: vec![SessionQuestionInput {
+                    question_id: question.id,
+                    option_order: reversed.clone(),
+                }],
+            })
+            .unwrap();
+        database
+            .set_session_position(&session.id, &profile_id, 0)
+            .unwrap();
+
+        let active = database.active_session(&profile_id).unwrap().unwrap();
+        assert_eq!(active.current_position, 0);
+        assert_eq!(active.questions.len(), 1);
+        assert_eq!(active.questions[0].option_order, reversed);
+    }
+
+    #[test]
+    fn session_rejects_duplicate_foreign_or_incomplete_option_orders() {
+        let mut database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let question = bootstrap
+            .questions
+            .iter()
+            .find(|item| item.options.len() >= 4)
+            .unwrap()
+            .clone();
+        let canonical = question
+            .options
+            .iter()
+            .map(|option| option.key.clone())
+            .collect::<Vec<_>>();
+
+        for option_order in [
+            vec![canonical[0].clone(), canonical[0].clone()],
+            vec![canonical[0].clone(), "FOREIGN".into()],
+            canonical[..canonical.len() - 1].to_vec(),
+        ] {
+            let error = database
+                .start_session(StartSessionInput {
+                    profile_id: bootstrap.active_profile_id.clone(),
+                    bank_id: question.bank_id.clone(),
+                    mode: "quiz".into(),
+                    replace_active: false,
+                    questions: vec![SessionQuestionInput {
+                        question_id: question.id.clone(),
+                        option_order,
+                    }],
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("选项显示顺序无效"));
+        }
+    }
+
+    #[test]
+    fn session_requires_explicit_active_replacement_and_matching_bank() {
+        let mut database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id.clone();
+        let question = bootstrap.questions[0].clone();
+        let input_question = SessionQuestionInput {
+            question_id: question.id.clone(),
+            option_order: question
+                .options
+                .iter()
+                .map(|option| option.key.clone())
+                .collect(),
+        };
+        let first = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: question.bank_id.clone(),
+                mode: "quiz".into(),
+                replace_active: false,
+                questions: vec![input_question.clone()],
+            })
+            .unwrap();
+
+        let conflict = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: question.bank_id.clone(),
+                mode: "quiz".into(),
+                replace_active: false,
+                questions: vec![input_question.clone()],
+            })
+            .unwrap_err();
+        assert!(conflict.to_string().contains("未完成场次"));
+
+        let replacement = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: question.bank_id.clone(),
+                mode: "quiz".into(),
+                replace_active: true,
+                questions: vec![input_question.clone()],
+            })
+            .unwrap();
+        let old_status: String = database
+            .connection
+            .query_row(
+                "SELECT status FROM quiz_sessions WHERE id = ?1",
+                [&first.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_status, "abandoned");
+        assert_eq!(
+            database.active_session(&profile_id).unwrap().unwrap().id,
+            replacement.id
+        );
+
+        database
+            .connection
+            .execute(
+                "INSERT INTO question_banks(id, name, description, subject_id) VALUES ('other-bank', 'Other', '', 'subject-java')",
+                [],
+            )
+            .unwrap();
+        let mismatch = database
+            .start_session(StartSessionInput {
+                profile_id,
+                bank_id: "other-bank".into(),
+                mode: "quiz".into(),
+                replace_active: true,
+                questions: vec![input_question],
+            })
+            .unwrap_err();
+        assert!(mismatch.to_string().contains("不属于当前题库"));
+    }
+
+    #[test]
+    fn session_position_must_stay_within_the_active_session() {
+        let mut database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id.clone();
+        let bank_id = bootstrap.banks[0].id.clone();
+        let questions = bootstrap
+            .questions
+            .iter()
+            .take(2)
+            .map(|question| SessionQuestionInput {
+                question_id: question.id.clone(),
+                option_order: question
+                    .options
+                    .iter()
+                    .map(|option| option.key.clone())
+                    .collect(),
+            })
+            .collect();
+        let session = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id,
+                mode: "quiz".into(),
+                replace_active: false,
+                questions,
+            })
+            .unwrap();
+
+        database
+            .set_session_position(&session.id, &profile_id, 1)
+            .unwrap();
+        assert_eq!(
+            database
+                .active_session(&profile_id)
+                .unwrap()
+                .unwrap()
+                .current_position,
+            1
+        );
+        assert!(database
+            .set_session_position(&session.id, &profile_id, 2)
+            .is_err());
+        assert!(database
+            .set_session_position(&session.id, "another-profile", 0)
+            .is_err());
+    }
+
+    #[test]
+    fn active_session_rejects_a_corrupted_saved_option_order() {
+        let mut database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id.clone();
+        let question = bootstrap
+            .questions
+            .iter()
+            .find(|item| !item.options.is_empty())
+            .unwrap()
+            .clone();
+        let session = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: question.bank_id.clone(),
+                mode: "quiz".into(),
+                replace_active: false,
+                questions: vec![session_question(&question)],
+            })
+            .unwrap();
+        database
+            .connection
+            .execute(
+                "UPDATE session_questions SET option_order_json = '[\"FOREIGN\"]' WHERE session_id = ?1",
+                [&session.id],
+            )
+            .unwrap();
+
+        let error = database.active_session(&profile_id).unwrap_err();
+        assert!(error.to_string().contains("选项显示顺序无效"));
     }
 
     #[test]
@@ -1405,15 +1764,17 @@ mod tests {
     fn manual_override_updates_one_attempt_and_profiles_are_isolated() {
         let mut database = Database::in_memory().unwrap();
         let first_bootstrap = database.bootstrap().unwrap();
-        let profile_id = first_bootstrap.active_profile_id;
+        let profile_id = first_bootstrap.active_profile_id.clone();
         let bank_id = first_bootstrap.banks[0].id.clone();
-        let question_id = first_bootstrap.questions[0].id.clone();
+        let question = first_bootstrap.questions[0].clone();
+        let question_id = question.id.clone();
         let session = database
             .start_session(StartSessionInput {
                 profile_id: profile_id.clone(),
                 bank_id,
                 mode: "quiz".into(),
-                question_ids: vec![question_id.clone()],
+                replace_active: false,
+                questions: vec![session_question(&question)],
             })
             .unwrap();
         let session_id = session.id.clone();

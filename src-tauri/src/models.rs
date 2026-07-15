@@ -204,7 +204,7 @@ pub struct ActiveSessionDto {
     pub bank_id: String,
     pub mode: String,
     pub current_position: i64,
-    pub question_ids: Vec<String>,
+    pub questions: Vec<SessionQuestionDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -227,13 +227,28 @@ pub struct SavePreferencesInput {
     pub preferences: ProfilePreferencesDto,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionQuestionInput {
+    pub question_id: String,
+    pub option_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionQuestionDto {
+    pub question_id: String,
+    pub option_order: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionInput {
     pub profile_id: String,
     pub bank_id: String,
     pub mode: String,
-    pub question_ids: Vec<String>,
+    pub replace_active: bool,
+    pub questions: Vec<SessionQuestionInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -241,6 +256,14 @@ pub struct StartSessionInput {
 pub struct SessionDto {
     pub id: String,
     pub question_count: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionPositionInput {
+    pub session_id: String,
+    pub profile_id: String,
+    pub position: i64,
 }
 
 #[derive(Debug, Deserialize)]
