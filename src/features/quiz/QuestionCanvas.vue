@@ -9,10 +9,11 @@ import {
   X,
   XCircle,
 } from 'lucide-vue-next'
+import type { ActionId } from '../shortcuts/actionRegistry'
 import type { ProgressStatus, Question } from '../../types/app'
 import OptionList from './OptionList.vue'
 
-defineProps<{
+const props = defineProps<{
   question: Question
   position: number
   total: number
@@ -23,6 +24,7 @@ defineProps<{
   revealed: boolean
   result: boolean | null
   submitting: boolean
+  keyBindings: Partial<Record<ActionId, string[]>>
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +37,10 @@ const emit = defineEmits<{
   grade: [isCorrect: boolean]
   status: [status: ProgressStatus]
 }>()
+
+function shortcutHint(actionId: ActionId) {
+  return props.keyBindings[actionId]?.[0] ?? ''
+}
 </script>
 
 <template>
@@ -97,24 +103,24 @@ const emit = defineEmits<{
         </dl>
         <p v-if="question.analysis">{{ question.analysis }}</p>
         <div v-if="result === null || (question.questionType === 'fill_blank' && result === false)" class="manual-grade-actions">
-          <button type="button" @click="emit('grade', true)"><Check :size="15" aria-hidden="true" />判为正确 <kbd>C</kbd></button>
-          <button type="button" @click="emit('grade', false)"><X :size="15" aria-hidden="true" />判为错误 <kbd>X</kbd></button>
+          <button type="button" @click="emit('grade', true)"><Check :size="15" aria-hidden="true" />判为正确 <kbd v-if="shortcutHint('grade.correct')">{{ shortcutHint('grade.correct') }}</kbd></button>
+          <button type="button" @click="emit('grade', false)"><X :size="15" aria-hidden="true" />判为错误 <kbd v-if="shortcutHint('grade.wrong')">{{ shortcutHint('grade.wrong') }}</kbd></button>
         </div>
       </section>
     </article>
 
     <footer class="question-action-bar">
       <div class="progress-actions" aria-label="学习状态">
-        <button type="button" :aria-pressed="question.progress.status === 'mastered'" @click="emit('status', 'mastered')">掌握 <kbd>M</kbd></button>
-        <button type="button" :aria-pressed="question.progress.status === 'weak'" @click="emit('status', 'weak')">不熟 <kbd>W</kbd></button>
-        <button type="button" :aria-pressed="question.progress.status === 'mistake'" @click="emit('status', 'mistake')">错题 <kbd>E</kbd></button>
+        <button type="button" :aria-pressed="question.progress.status === 'mastered'" @click="emit('status', 'mastered')">掌握 <kbd v-if="shortcutHint('progress.mastered')">{{ shortcutHint('progress.mastered') }}</kbd></button>
+        <button type="button" :aria-pressed="question.progress.status === 'weak'" @click="emit('status', 'weak')">不熟 <kbd v-if="shortcutHint('progress.weak')">{{ shortcutHint('progress.weak') }}</kbd></button>
+        <button type="button" :aria-pressed="question.progress.status === 'mistake'" @click="emit('status', 'mistake')">错题 <kbd v-if="shortcutHint('progress.mistake')">{{ shortcutHint('progress.mistake') }}</kbd></button>
       </div>
       <div class="question-navigation">
         <button class="icon-button" type="button" title="上一题" :disabled="position === 0" @click="emit('previous')">
           <ArrowLeft :size="18" aria-hidden="true" />
         </button>
         <button v-if="!revealed" type="button" @click="emit('reveal')">
-          <Eye :size="16" aria-hidden="true" />查看答案 <kbd>R</kbd>
+          <Eye :size="16" aria-hidden="true" />查看答案 <kbd v-if="shortcutHint('quiz.reveal')">{{ shortcutHint('quiz.reveal') }}</kbd>
         </button>
         <button class="next-question-action" type="button" :disabled="submitting || (position === total - 1 && !revealed)" @click="emit('next')">
           {{ position === total - 1 ? '完成本组' : '下一题' }}

@@ -45,11 +45,15 @@ const mastery = computed(() => {
   return counts
 })
 
-function resolvedBindings() {
+const resolvedBindings = computed(() => {
   const overrides = Object.fromEntries(
     Object.entries(preferences.draft.keyBindings).filter(([actionId]) => isActionId(actionId)),
   ) as Partial<Record<ActionId, string[]>>
   return { ...defaultKeyBindings, ...overrides }
+})
+
+function shortcutHint(actionId: ActionId) {
+  return resolvedBindings.value[actionId]?.[0] ?? ''
 }
 
 function openComposer(source?: Event | HTMLElement) {
@@ -137,7 +141,7 @@ onMounted(() => {
   }
   removeKeyboardDispatcher = installKeyboardDispatcher({
     getContext: () => composerOpen.value ? 'overlay' : quiz.revealed ? 'quiz-revealed' : 'quiz-answering',
-    getBindings: resolvedBindings,
+    getBindings: () => resolvedBindings.value,
     dispatch: dispatchAction,
     closeTopOverlay: () => {
       if (!composerOpen.value) return false
@@ -167,10 +171,10 @@ watch(() => quiz.currentQuestion?.id, async () => {
       <div class="quiz-profile">{{ workspace.activeProfile?.name }}</div>
       <div class="quiz-toolbar-actions">
         <button type="button" :aria-pressed="preferences.draft.statsVisible" @click="preferences.setStatsVisible(!preferences.draft.statsVisible)">
-          <BarChart3 :size="16" aria-hidden="true" /><span>统计</span><kbd>S</kbd>
+          <BarChart3 :size="16" aria-hidden="true" /><span>统计</span><kbd v-if="shortcutHint('quiz.stats.toggle')">{{ shortcutHint('quiz.stats.toggle') }}</kbd>
         </button>
         <button ref="composerButton" type="button" @click="openComposer($event)">
-          <ListFilter :size="16" aria-hidden="true" /><span>自定义组题</span><kbd>F</kbd>
+          <ListFilter :size="16" aria-hidden="true" /><span>自定义组题</span><kbd v-if="shortcutHint('quiz.composer.open')">{{ shortcutHint('quiz.composer.open') }}</kbd>
         </button>
       </div>
     </header>
@@ -202,6 +206,7 @@ watch(() => quiz.currentQuestion?.id, async () => {
           :revealed="quiz.revealed"
           :result="quiz.result"
           :submitting="quiz.submitting"
+          :key-bindings="resolvedBindings"
           @update:text-answer="quiz.textAnswer = $event"
           @select="quiz.selectOption"
           @submit="quiz.submit()"
