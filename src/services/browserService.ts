@@ -5,6 +5,7 @@ import type {
   Progress, ProgressStatus, Question, SavePreferencesInput, Session, SessionReport,
   SetSessionPositionInput, StartSessionInput, SubmitAttemptInput,
 } from '../types/app'
+import { validateOptionOrder } from '../features/quiz/optionPresentation'
 import { checkAnswer } from '../utils/grading'
 
 interface BrowserAttempt {
@@ -135,14 +136,6 @@ function profileStats(questions: Question[]) {
   }
 }
 
-function validateOptionOrder(question: Question, optionOrder: string[]) {
-  const canonical = question.options.map(({ key }) => key).sort()
-  const actual = [...optionOrder].sort()
-  if (canonical.length !== optionOrder.length || canonical.some((key, index) => key !== actual[index])) {
-    throw new Error(`题目 ${question.id} 的选项显示顺序无效`)
-  }
-}
-
 function findActiveSession(sessionId: string) {
   const entry = Object.entries(state.activeSessions).find(([, session]) => session.id === sessionId)
   if (!entry) throw new Error('刷题场次不存在或已结束')
@@ -223,7 +216,10 @@ export const browserService = {
       seen.add(item.questionId)
       const question = questions.find(({ id }) => id === item.questionId)
       if (!question || question.bankId !== input.bankId) throw new Error(`题目 ${item.questionId} 不属于当前题库`)
-      validateOptionOrder(question, item.optionOrder)
+      const canonicalKeys = question.options.map(({ key }) => key)
+      if (!validateOptionOrder(canonicalKeys, item.optionOrder)) {
+        throw new Error(`题目 ${question.id} 的选项显示顺序无效`)
+      }
     }
     const session: ActiveSession = {
       id: crypto.randomUUID(),
