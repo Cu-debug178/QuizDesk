@@ -14,6 +14,8 @@ use uuid::Uuid;
 use crate::models::*;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
+const MIGRATION_0002: &str =
+    include_str!("../migrations/0002_subjects_preferences_and_session_options.sql");
 const LEGACY_SEED: &str = include_str!("../resources/legacy-question-bank.json");
 const UUID_NAMESPACE: Uuid = Uuid::from_u128(0x7db568c6_4a78_4b83_aee5_d616c58a57d8);
 
@@ -70,11 +72,19 @@ impl Database {
             .connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < 1 {
-            let migration = format!("BEGIN IMMEDIATE;\n{MIGRATION_0001}\nCOMMIT;");
-            if let Err(error) = self.connection.execute_batch(&migration) {
-                let _ = self.connection.execute_batch("ROLLBACK;");
-                return Err(error.into());
-            }
+            self.apply_migration(MIGRATION_0001)?;
+        }
+        if version < 2 {
+            self.apply_migration(MIGRATION_0002)?;
+        }
+        Ok(())
+    }
+
+    fn apply_migration(&self, sql: &str) -> AppResult<()> {
+        let migration = format!("BEGIN IMMEDIATE;\n{sql}\nCOMMIT;");
+        if let Err(error) = self.connection.execute_batch(&migration) {
+            let _ = self.connection.execute_batch("ROLLBACK;");
+            return Err(error.into());
         }
         Ok(())
     }
@@ -499,7 +509,7 @@ fn insert_seed(
         params![seed.default_profile.id, seed.default_profile.name],
     )?;
     tx.execute(
-        "INSERT INTO question_banks(id, name, description) VALUES (?1, ?2, ?3)",
+        "INSERT INTO question_banks(id, name, description, subject_id) VALUES (?1, ?2, ?3, 'subject-java')",
         params![seed.bank.id, seed.bank.name, seed.bank.description],
     )?;
     for source in &seed.sources {
@@ -729,6 +739,45 @@ fn type_label(question_type: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_v2_reconciles_subjects_and_active_sessions() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION_0001).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO profiles(id, name) VALUES ('p1', 'Profile 1');
+                 INSERT INTO question_banks(id, name) VALUES ('b1', 'Bank 1');
+                 INSERT INTO quiz_sessions(id, profile_id, bank_id, mode, started_at)
+                   VALUES ('old', 'p1', 'b1', 'quiz', '2026-01-01');
+                 INSERT INTO quiz_sessions(id, profile_id, bank_id, mode, started_at)
+                   VALUES ('new', 'p1', 'b1', 'quiz', '2026-01-02');",
+            )
+            .unwrap();
+
+        connection.execute_batch(MIGRATION_0002).unwrap();
+
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let subject_id: String = connection
+            .query_row(
+                "SELECT subject_id FROM question_banks WHERE id = 'b1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(subject_id, "subject-java");
+        let active_sessions: Vec<String> = connection
+            .prepare("SELECT id FROM quiz_sessions WHERE profile_id = 'p1' AND status = 'active'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(active_sessions, ["new"]);
+    }
 
     #[test]
     fn seed_is_idempotent_and_complete() {
