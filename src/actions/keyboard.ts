@@ -1,69 +1,92 @@
 import type { useQuizStore } from '../stores/quiz'
+import {
+  defaultKeyBindings,
+  isActionId,
+} from '../features/shortcuts/actionRegistry'
+import type { ActionContext, ActionId } from '../features/shortcuts/actionRegistry'
+import { installKeyboardDispatcher } from '../features/shortcuts/keyboardDispatcher'
 
 type QuizStore = ReturnType<typeof useQuizStore>
 
-export function installKeyboardActions(store: QuizStore) {
-  const handler = (event: KeyboardEvent) => {
-    if (event.isComposing || event.keyCode === 229) return
-    const key = event.key.toLowerCase()
-    const target = event.target instanceof HTMLElement ? event.target : null
-    const editable = target?.matches('input, textarea, select, [contenteditable="true"]') ?? false
+function bindingsFor(store: QuizStore) {
+  const overrides = Object.fromEntries(
+    Object.entries(store.data?.preferences.keyBindings ?? {})
+      .filter(([actionId]) => isActionId(actionId)),
+  ) as Partial<Record<ActionId, string[]>>
+  return { ...defaultKeyBindings, ...overrides }
+}
 
-    if ((event.ctrlKey || event.metaKey) && key === 'k') {
-      event.preventDefault()
-      store.commandPaletteOpen = !store.commandPaletteOpen
-      return
-    }
-    if (key === 'escape') {
-      store.commandPaletteOpen = false
-      store.helpOpen = false
-      target?.blur()
-      return
-    }
-    if (store.commandPaletteOpen || store.helpOpen) return
-    if (editable) {
-      if (key === 'enter' && target?.id === 'fill-answer' && !event.shiftKey) {
-        event.preventDefault()
-        void store.submit()
-      }
-      return
-    }
-    if (key === '?') {
-      event.preventDefault()
-      store.helpOpen = !store.helpOpen
-      return
-    }
-    if (key === '/') {
-      event.preventDefault()
-      document.querySelector<HTMLInputElement>('#question-search')?.focus()
-      return
-    }
+function currentContext(store: QuizStore): ActionContext {
+  if (store.commandPaletteOpen || store.helpOpen) return 'overlay'
+  return store.revealed ? 'quiz-revealed' : 'quiz-answering'
+}
 
-    const optionIndex = ['1', '2', '3', '4'].indexOf(key)
-    const optionKey = optionIndex >= 0 ? String.fromCharCode(65 + optionIndex) : /^[a-d]$/.test(key) ? key.toUpperCase() : ''
-    if (optionKey && store.currentQuestion?.options.some((option) => option.key === optionKey) && !store.revealed) {
-      event.preventDefault()
-      void store.selectOption(optionKey)
-      return
-    }
-
-    const actions: Record<string, () => void> = {
-      enter: () => store.revealed ? store.next() : void store.submit(),
-      j: store.next,
-      k: store.previous,
-      r: store.reveal,
-      c: () => { if (store.revealed) void store.submit(true) },
-      x: () => { if (store.revealed) void store.submit(false) },
-      m: () => { void store.setStatus('mastered') },
-      w: () => { void store.setStatus('weak') },
-      e: () => { void store.setStatus('mistake') },
-    }
-    const action = actions[key]
-    if (action) {
-      event.preventDefault()
-      action()
-    }
+function closeTopOverlay(store: QuizStore) {
+  if (store.commandPaletteOpen) {
+    store.commandPaletteOpen = false
+    return true
   }
-  window.addEventListener('keydown', handler)
-  return () => window.removeEventListener('keydown', handler)
+  if (store.helpOpen) {
+    store.helpOpen = false
+    return true
+  }
+  return false
+}
+
+function dispatchStoreAction(store: QuizStore, actionId: ActionId) {
+  if (actionId.startsWith('answer.option.')) {
+    const displayIndex = Number(actionId.slice('answer.option.'.length)) - 1
+    const option = store.currentQuestion?.options[displayIndex]
+    if (option) void store.selectOption(option.key)
+    return
+  }
+
+  switch (actionId) {
+    case 'quiz.primary':
+      if (store.revealed) void store.next()
+      else void store.submit()
+      break
+    case 'quiz.next':
+      void store.next()
+      break
+    case 'quiz.previous':
+      store.previous()
+      break
+    case 'quiz.reveal':
+      store.reveal()
+      break
+    case 'grade.correct':
+      void store.submit(true)
+      break
+    case 'grade.wrong':
+      void store.submit(false)
+      break
+    case 'progress.mastered':
+      void store.setStatus('mastered')
+      break
+    case 'progress.weak':
+      void store.setStatus('weak')
+      break
+    case 'progress.mistake':
+      void store.setStatus('mistake')
+      break
+    case 'search.focus':
+      document.querySelector<HTMLInputElement>('#question-search')?.focus()
+      break
+    case 'commands.toggle':
+      store.commandPaletteOpen = !store.commandPaletteOpen
+      break
+    case 'quiz.stats.toggle':
+    case 'quiz.composer.open':
+      break
+  }
+}
+
+export function installKeyboardActions(store: QuizStore) {
+  return installKeyboardDispatcher({
+    getContext: () => currentContext(store),
+    getBindings: () => bindingsFor(store),
+    dispatch: (actionId) => dispatchStoreAction(store, actionId),
+    closeTopOverlay: () => closeTopOverlay(store),
+  })
 }
