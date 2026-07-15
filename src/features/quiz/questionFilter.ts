@@ -8,6 +8,12 @@ export interface QuizCriteria {
   mode: QuizMode
 }
 
+export interface QuizComposerCriteria extends QuizCriteria {
+  drawCount: number
+  randomQuestions: boolean
+  shuffleOptions: boolean
+}
+
 export function filterQuestions(questions: Question[], criteria: QuizCriteria) {
   const sources = new Set(criteria.sourceFileIds)
   const types = new Set(criteria.typeLabels)

@@ -6,9 +6,13 @@ import type {
   ProgressStatus,
   Question,
   QuizMode,
+  Session,
   SessionQuestion,
   SessionReport,
 } from '../types/app'
+import { createOptionPresentation } from '../features/quiz/optionPresentation'
+import { filterQuestions } from '../features/quiz/questionFilter'
+import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
 import { useWorkspaceStore } from './workspace'
 
 export const useQuizStore = defineStore('quiz', () => {
@@ -16,6 +20,7 @@ export const useQuizStore = defineStore('quiz', () => {
   const mode = ref<QuizMode>('quiz')
   const sessionId = ref('')
   const sessionBankId = ref('')
+  const sessionSourceFileIds = ref<string[]>([])
   const questionIds = ref<string[]>([])
   const optionOrders = ref<Record<string, string[]>>({})
   const currentIndex = ref(0)
@@ -40,8 +45,7 @@ export const useQuizStore = defineStore('quiz', () => {
     return optionOrders.value[question.id] ?? question.options.map(({ key }) => key)
   })
   const sessionSourceNames = computed(() => {
-    const sourceIds = new Set(quizQuestions.value.flatMap(({ sourceFileIds }) => sourceFileIds))
-    return [...sourceIds]
+    return sessionSourceFileIds.value
       .map((sourceId) => workspace.sourceById.get(sourceId)?.originalName)
       .filter((name): name is string => Boolean(name))
   })
@@ -62,11 +66,17 @@ export const useQuizStore = defineStore('quiz', () => {
     nextMode: QuizMode,
     questions: SessionQuestion[],
     position = 0,
+    sourceFileIds?: string[],
   ) {
     sessionId.value = nextSessionId
     sessionBankId.value = bankId
     mode.value = nextMode
     questionIds.value = questions.map(({ questionId }) => questionId)
+    sessionSourceFileIds.value = sourceFileIds?.length
+      ? [...sourceFileIds]
+      : [...new Set(questions.flatMap(({ questionId }) => (
+          workspace.questionById.get(questionId)?.sourceFileIds ?? []
+        )))]
     optionOrders.value = Object.fromEntries(
       questions.map(({ questionId, optionOrder }) => [questionId, [...optionOrder]]),
     )
@@ -97,6 +107,53 @@ export const useQuizStore = defineStore('quiz', () => {
       session.currentPosition,
     )
     return true
+  }
+
+  function shuffle<T>(values: T[]) {
+    const output = [...values]
+    for (let index = output.length - 1; index > 0; index -= 1) {
+      const target = Math.floor(Math.random() * (index + 1))
+      ;[output[index], output[target]] = [output[target]!, output[index]!]
+    }
+    return output
+  }
+
+  async function startQuiz(criteria: QuizComposerCriteria, replaceActive = false): Promise<Session> {
+    const matches = filterQuestions(workspace.questions, criteria)
+    if (!matches.length) {
+      error.value = '当前条件没有匹配题目'
+      throw new Error(error.value)
+    }
+    const ordered = criteria.randomQuestions ? shuffle(matches) : matches
+    const selectedQuestions = ordered.slice(0, Math.min(
+      Math.max(1, Number(criteria.drawCount) || 1),
+      ordered.length,
+    ))
+    const questions: SessionQuestion[] = selectedQuestions.map((question) => ({
+      questionId: question.id,
+      optionOrder: createOptionPresentation(
+        question.options.map(({ key }) => key),
+        criteria.shuffleOptions && ['single_choice', 'multiple_choice'].includes(question.questionType),
+      ),
+    }))
+    try {
+      const session = await appService.startSession({
+        profileId: workspace.activeProfileId,
+        bankId: criteria.bankId,
+        mode: criteria.mode,
+        replaceActive,
+        questions,
+      })
+      beginSession(session.id, criteria.bankId, criteria.mode, questions, 0, criteria.sourceFileIds)
+      return session
+    } catch (cause) {
+      if (!replaceActive && cause instanceof Error && cause.message.includes('未完成场次')) {
+        const confirmed = window.confirm('当前档案有未完成场次，放弃它并开始新的一组吗？')
+        if (confirmed) return startQuiz(criteria, true)
+      }
+      error.value = cause instanceof Error ? cause.message : String(cause)
+      throw cause
+    }
   }
 
   function currentAnswer() {
@@ -208,6 +265,7 @@ export const useQuizStore = defineStore('quiz', () => {
   function clearSession() {
     sessionId.value = ''
     sessionBankId.value = ''
+    sessionSourceFileIds.value = []
     questionIds.value = []
     optionOrders.value = {}
     currentIndex.value = 0
@@ -220,6 +278,7 @@ export const useQuizStore = defineStore('quiz', () => {
     mode,
     sessionId,
     sessionBankId,
+    sessionSourceFileIds,
     questionIds,
     optionOrders,
     currentIndex,
@@ -237,6 +296,7 @@ export const useQuizStore = defineStore('quiz', () => {
     sessionSourceNames,
     beginSession,
     restoreActiveSession,
+    startQuiz,
     selectOption,
     submit,
     next,

@@ -1,11 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, FileText, Layers3 } from 'lucide-vue-next'
+import QuizComposerDrawer from '../features/quiz/QuizComposerDrawer.vue'
+import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
+import { defaultKeyBindings, isActionId } from '../features/shortcuts/actionRegistry'
+import type { ActionId } from '../features/shortcuts/actionRegistry'
+import { installKeyboardDispatcher } from '../features/shortcuts/keyboardDispatcher'
+import { usePreferencesStore } from '../stores/preferences'
+import { useQuizStore } from '../stores/quiz'
 import { useWorkspaceStore } from '../stores/workspace'
 
 const workspace = useWorkspaceStore()
+const quiz = useQuizStore()
+const preferences = usePreferencesStore()
 const route = useRoute()
+const router = useRouter()
 const subjectId = computed(() => String(route.params.subjectId ?? ''))
 const subject = computed(() => workspace.subjectOverviews.find(({ id }) => id === subjectId.value) ?? null)
 const banks = computed(() => workspace.banksForSubject(subjectId.value).map((bank) => {
@@ -16,6 +26,64 @@ const banks = computed(() => workspace.banksForSubject(subjectId.value).map((ban
 }))
 const totalTypes = computed(() => subject.value?.typeBreakdown
   .reduce((sum, item) => sum + item.count, 0) ?? 0)
+const composerOpen = ref(false)
+const composerBankId = ref('')
+const composerTrigger = ref<InstanceType<typeof QuizComposerDrawer> | null>(null)
+const composerBank = computed(() => workspace.bankById.get(composerBankId.value) ?? null)
+const composerQuestions = computed(() => composerBank.value
+  ? workspace.questionsForBank(composerBank.value.id)
+  : [])
+const composerSourceIds = computed(() => new Set(composerQuestions.value.flatMap(({ sourceFileIds }) => sourceFileIds)))
+const composerSources = computed(() => workspace.sources.filter((source) => composerSourceIds.value.has(source.id) && source.questionCount > 0))
+let removeKeyboardDispatcher: (() => void) | undefined
+
+function openComposer(bankId: string, event?: Event) {
+  const eventTarget = event?.currentTarget
+  const trigger = eventTarget instanceof HTMLElement
+    ? eventTarget
+    : document.querySelector<HTMLElement>('.bank-action')
+  composerTrigger.value?.rememberTrigger(trigger ?? undefined)
+  composerBankId.value = bankId
+  composerOpen.value = true
+}
+
+function closeComposer() {
+  composerOpen.value = false
+}
+
+async function startComposer(criteria: QuizComposerCriteria) {
+  try {
+    const session = await quiz.startQuiz(criteria)
+    composerOpen.value = false
+    await router.push(`/quiz/${session.id}`)
+  } catch {
+    // The store keeps the actionable error for the page-level notice.
+  }
+}
+
+function resolvedBindings() {
+  const overrides = Object.fromEntries(
+    Object.entries(preferences.draft.keyBindings).filter(([actionId]) => isActionId(actionId)),
+  ) as Partial<Record<ActionId, string[]>>
+  return { ...defaultKeyBindings, ...overrides }
+}
+
+onMounted(() => {
+  removeKeyboardDispatcher = installKeyboardDispatcher({
+    getContext: () => composerOpen.value ? 'overlay' : 'global',
+    getBindings: resolvedBindings,
+    dispatch: (actionId) => {
+      if (actionId === 'quiz.composer.open' && banks.value[0]) openComposer(banks.value[0].id)
+    },
+    closeTopOverlay: () => {
+      if (!composerOpen.value) return false
+      closeComposer()
+      return true
+    },
+  })
+})
+
+onBeforeUnmount(() => removeKeyboardDispatcher?.())
 </script>
 
 <template>
@@ -77,12 +145,25 @@ const totalTypes = computed(() => subject.value?.typeBreakdown
             <div><dt>来源</dt><dd>{{ bank.sourceCount }}</dd></div>
             <div><dt>题型</dt><dd>{{ bank.typeCount }}</dd></div>
           </dl>
-          <button type="button" disabled title="开始练习">
-            <ArrowRight :size="17" aria-hidden="true" />
+          <button class="bank-action" type="button" @click="openComposer(bank.id, $event)">
+            自定义组题<ArrowRight :size="17" aria-hidden="true" />
           </button>
         </article>
       </div>
     </section>
+
+    <p v-if="quiz.error" class="page-error" role="alert">{{ quiz.error }}</p>
+
+    <QuizComposerDrawer
+      ref="composerTrigger"
+      :bank-id="composerBank?.id ?? ''"
+      :open="composerOpen"
+      :sources="composerSources"
+      :questions="composerQuestions"
+      :default-shuffle-options="preferences.draft.shuffleOptions"
+      @close="closeComposer"
+      @start="startComposer"
+    />
   </section>
 
   <section v-else class="page-container empty-route">
