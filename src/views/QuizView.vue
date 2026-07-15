@@ -1,26 +1,240 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { BarChart3, ListFilter } from 'lucide-vue-next'
+import LearningPulsePane from '../features/quiz/LearningPulsePane.vue'
+import QuestionCanvas from '../features/quiz/QuestionCanvas.vue'
+import QuizComposerDrawer from '../features/quiz/QuizComposerDrawer.vue'
+import ResizableSplitPane from '../features/quiz/ResizableSplitPane.vue'
+import SessionReport from '../features/quiz/SessionReport.vue'
+import { canonicalKeyAt } from '../features/quiz/optionPresentation'
+import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
+import {
+  defaultKeyBindings,
+  isActionId,
+} from '../features/shortcuts/actionRegistry'
+import type { ActionId } from '../features/shortcuts/actionRegistry'
+import { installKeyboardDispatcher } from '../features/shortcuts/keyboardDispatcher'
+import { usePreferencesStore } from '../stores/preferences'
 import { useQuizStore } from '../stores/quiz'
 import { useWorkspaceStore } from '../stores/workspace'
 
 const route = useRoute()
 const router = useRouter()
-const quiz = useQuizStore()
 const workspace = useWorkspaceStore()
-const bank = computed(() => workspace.bankById.get(quiz.sessionBankId))
+const preferences = usePreferencesStore()
+const quiz = useQuizStore()
+const composerOpen = ref(false)
+const composer = ref<InstanceType<typeof QuizComposerDrawer> | null>(null)
+const composerButton = ref<HTMLElement | null>(null)
+let removeKeyboardDispatcher: (() => void) | undefined
+
+const bank = computed(() => workspace.bankById.get(quiz.sessionBankId) ?? null)
+const subject = computed(() => bank.value ? workspace.subjectById.get(bank.value.subjectId) ?? null : null)
+const bankQuestions = computed(() => bank.value ? workspace.questionsForBank(bank.value.id) : [])
+const bankSourceIds = computed(() => new Set(bankQuestions.value.flatMap(({ sourceFileIds }) => sourceFileIds)))
+const bankSources = computed(() => workspace.sources.filter((source) => bankSourceIds.value.has(source.id) && source.questionCount > 0))
+const mastery = computed(() => {
+  const counts = { mastered: 0, weak: 0, mistake: 0, fresh: 0 }
+  for (const question of bankQuestions.value) {
+    if (question.progress.status === 'mastered') counts.mastered += 1
+    else if (question.progress.status === 'weak') counts.weak += 1
+    else if (question.progress.status === 'mistake') counts.mistake += 1
+    else counts.fresh += 1
+  }
+  return counts
+})
+
+function resolvedBindings() {
+  const overrides = Object.fromEntries(
+    Object.entries(preferences.draft.keyBindings).filter(([actionId]) => isActionId(actionId)),
+  ) as Partial<Record<ActionId, string[]>>
+  return { ...defaultKeyBindings, ...overrides }
+}
+
+function openComposer(source?: Event | HTMLElement) {
+  const eventTarget = source instanceof Event ? source.currentTarget : source
+  const trigger = eventTarget instanceof HTMLElement ? eventTarget : composerButton.value
+  composer.value?.rememberTrigger(trigger ?? undefined)
+  composerOpen.value = true
+}
+
+function closeComposer() {
+  composerOpen.value = false
+}
+
+async function startComposer(criteria: QuizComposerCriteria) {
+  try {
+    const session = await quiz.startQuiz(criteria)
+    composerOpen.value = false
+    await router.replace(`/quiz/${session.id}`)
+  } catch {
+    // The drawer remains open and the store exposes the actionable error.
+  }
+}
+
+function dispatchAction(actionId: ActionId) {
+  if (actionId.startsWith('answer.option.')) {
+    const displayIndex = Number(actionId.slice('answer.option.'.length)) - 1
+    if (displayIndex < quiz.currentOptionOrder.length) {
+      void quiz.selectOption(canonicalKeyAt(quiz.currentOptionOrder, displayIndex))
+    }
+    return
+  }
+  switch (actionId) {
+    case 'quiz.primary':
+      if (quiz.revealed) void quiz.next()
+      else void quiz.submit()
+      break
+    case 'quiz.next':
+      void quiz.next()
+      break
+    case 'quiz.previous':
+      void quiz.previous()
+      break
+    case 'quiz.reveal':
+      quiz.reveal()
+      break
+    case 'grade.correct':
+      if (quiz.revealed) void quiz.submit(true)
+      break
+    case 'grade.wrong':
+      if (quiz.revealed) void quiz.submit(false)
+      break
+    case 'progress.mastered':
+      void quiz.setStatus('mastered')
+      break
+    case 'progress.weak':
+      void quiz.setStatus('weak')
+      break
+    case 'progress.mistake':
+      void quiz.setStatus('mistake')
+      break
+    case 'quiz.stats.toggle':
+      preferences.setStatsVisible(!preferences.draft.statsVisible)
+      break
+    case 'quiz.composer.open':
+      openComposer()
+      break
+    case 'search.focus':
+    case 'commands.toggle':
+      break
+  }
+}
+
+function leaveQuiz() {
+  void router.push(subject.value ? `/subjects/${subject.value.id}` : '/subjects')
+}
 
 onMounted(() => {
-  if (quiz.sessionId !== String(route.params.sessionId) && !quiz.restoreActiveSession()) {
-    void router.replace('/subjects')
+  const routeSessionId = String(route.params.sessionId ?? '')
+  if (quiz.sessionId !== routeSessionId) {
+    const restored = quiz.restoreActiveSession()
+    if (!restored || quiz.sessionId !== routeSessionId) {
+      void router.replace('/subjects')
+      return
+    }
+  }
+  removeKeyboardDispatcher = installKeyboardDispatcher({
+    getContext: () => composerOpen.value ? 'overlay' : quiz.revealed ? 'quiz-revealed' : 'quiz-answering',
+    getBindings: resolvedBindings,
+    dispatch: dispatchAction,
+    closeTopOverlay: () => {
+      if (!composerOpen.value) return false
+      closeComposer()
+      return true
+    },
+  })
+})
+
+onBeforeUnmount(() => removeKeyboardDispatcher?.())
+
+watch(() => quiz.currentQuestion?.id, async () => {
+  await nextTick()
+  if (quiz.currentQuestion?.questionType === 'fill_blank' && !quiz.revealed) {
+    document.querySelector<HTMLTextAreaElement>('#fill-answer')?.focus()
   }
 })
 </script>
 
 <template>
-  <section class="page-container route-stage">
-    <span class="page-kicker">{{ bank?.name }}</span>
-    <h1>刷题工作区</h1>
-    <p>{{ quiz.sessionSourceNames.join(' · ') }}</p>
+  <section class="quiz-route">
+    <header class="quiz-toolbar">
+      <div class="quiz-context">
+        <span>{{ subject?.name }} / {{ bank?.name }}</span>
+        <strong>{{ quiz.sessionSourceNames.join(' · ') }}</strong>
+      </div>
+      <div class="quiz-profile">{{ workspace.activeProfile?.name }}</div>
+      <div class="quiz-toolbar-actions">
+        <button type="button" :aria-pressed="preferences.draft.statsVisible" @click="preferences.setStatsVisible(!preferences.draft.statsVisible)">
+          <BarChart3 :size="16" aria-hidden="true" /><span>统计</span><kbd>S</kbd>
+        </button>
+        <button ref="composerButton" type="button" @click="openComposer($event)">
+          <ListFilter :size="16" aria-hidden="true" /><span>自定义组题</span><kbd>F</kbd>
+        </button>
+      </div>
+    </header>
+
+    <p v-if="quiz.error" class="quiz-error" role="alert">{{ quiz.error }}</p>
+
+    <ResizableSplitPane
+      :ratio="preferences.draft.statsRatio"
+      :visible="preferences.draft.statsVisible"
+      @update:ratio="preferences.setStatsRatio"
+      @update:visible="preferences.setStatsVisible"
+    >
+      <template #primary>
+        <SessionReport
+          v-if="quiz.sessionReport"
+          :report="quiz.sessionReport"
+          @leave="leaveQuiz"
+          @restart="openComposer()"
+        />
+        <QuestionCanvas
+          v-else-if="quiz.currentQuestion"
+          :question="quiz.currentQuestion"
+          :position="quiz.currentIndex"
+          :total="quiz.quizQuestions.length"
+          :option-order="quiz.currentOptionOrder"
+          :option-labels="preferences.draft.optionLabels"
+          :selected-keys="quiz.selected"
+          :text-answer="quiz.textAnswer"
+          :revealed="quiz.revealed"
+          :result="quiz.result"
+          :submitting="quiz.submitting"
+          @update:text-answer="quiz.textAnswer = $event"
+          @select="quiz.selectOption"
+          @submit="quiz.submit()"
+          @reveal="quiz.reveal"
+          @next="quiz.next"
+          @previous="quiz.previous"
+          @grade="quiz.submit"
+          @status="quiz.setStatus"
+        />
+        <div v-else class="quiz-route-empty">正在恢复场次</div>
+      </template>
+
+      <template #stats>
+        <LearningPulsePane
+          :accuracy="quiz.sessionAccuracy"
+          :streak="quiz.consecutiveCorrect"
+          :due-reviews="workspace.stats?.dueReviews ?? 0"
+          :recent-attempts="quiz.recentAttempts"
+          :mastery="mastery"
+          :current-progress="quiz.currentQuestion?.progress ?? null"
+        />
+      </template>
+    </ResizableSplitPane>
+
+    <QuizComposerDrawer
+      ref="composer"
+      :bank-id="bank?.id ?? ''"
+      :open="composerOpen"
+      :sources="bankSources"
+      :questions="bankQuestions"
+      :default-shuffle-options="preferences.draft.shuffleOptions"
+      @close="closeComposer"
+      @start="startComposer"
+    />
   </section>
 </template>

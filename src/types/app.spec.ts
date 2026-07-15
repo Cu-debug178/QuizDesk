@@ -21,7 +21,7 @@ function validBootstrap() {
       questionType: 'single_choice', typeLabel: '单选题', score: 1, stem: '示例题目',
       options: [{ key: 'A', content: 'A. 正确选项' }, { key: 'B', content: 'B. 错误选项' }],
       answer: 'A', answerStatus: 'official', studentAnswer: '', analysis: '',
-      progress: { attempts: 0, correct: 0, wrong: 0, consecutiveCorrect: 0, status: 'new' },
+      progress: { attempts: 0, correct: 0, wrong: 0, consecutiveCorrect: 0, status: 'new', lastReviewedAt: null },
     }],
     preferences: {
       statsVisible: true, statsRatio: 0.22, shuffleOptions: false,
@@ -72,5 +72,19 @@ describe('application contracts', () => {
     expect(keyChordSchema.parse('Ctrl+Enter')).toBe('Ctrl+Enter')
     expect(() => keyChordSchema.parse('')).toThrow()
     expect(sessionQuestion.optionOrder).toEqual(['B', 'A'])
+  })
+
+  it('preserves the nullable last reviewed timestamp', () => {
+    const value = validBootstrap()
+    const timestamp = '2026-07-15 10:00:00'
+    const parsed = bootstrapSchema.parse({
+      ...value,
+      questions: [{
+        ...value.questions[0]!,
+        progress: { ...value.questions[0]!.progress, lastReviewedAt: timestamp },
+      }],
+    })
+
+    expect(parsed.questions[0]?.progress.lastReviewedAt).toBe(timestamp)
   })
 })

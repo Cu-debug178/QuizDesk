@@ -145,6 +145,7 @@ pub struct ProgressDto {
     pub wrong: i64,
     pub consecutive_correct: i64,
     pub status: String,
+    pub last_reviewed_at: Option<String>,
 }
 
 impl Default for ProgressDto {
@@ -155,6 +156,7 @@ impl Default for ProgressDto {
             wrong: 0,
             consecutive_correct: 0,
             status: "new".into(),
+            last_reviewed_at: None,
         }
     }
 }

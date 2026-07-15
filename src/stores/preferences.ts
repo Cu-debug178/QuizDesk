@@ -33,7 +33,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const error = ref('')
   const dirty = computed(() => !equalPreferences(draft.value, persisted.value))
   let ratioTimer: ReturnType<typeof window.setTimeout> | undefined
-  let saveChain: Promise<void> = Promise.resolve()
+  let saveLoop: Promise<void> | null = null
 
   function hydrate(nextProfileId: string, preferences: ProfilePreferences) {
     if (ratioTimer !== undefined) window.clearTimeout(ratioTimer)
@@ -45,28 +45,30 @@ export const usePreferencesStore = defineStore('preferences', () => {
   }
 
   function save() {
-    if (!profileId.value || !dirty.value) return saveChain
-    const targetProfileId = profileId.value
-    const snapshot = clonePreferences(draft.value)
-    saveChain = saveChain.catch(() => undefined).then(async () => {
+    if (!profileId.value) return Promise.resolve()
+    if (saveLoop) return saveLoop
+    saveLoop = (async () => {
       saving.value = true
       error.value = ''
       try {
-        const saved = await appService.savePreferences({
-          profileId: targetProfileId,
-          preferences: snapshot,
-        })
-        if (profileId.value === targetProfileId) persisted.value = clonePreferences(saved)
-      } catch (cause) {
-        if (profileId.value === targetProfileId) {
-          error.value = cause instanceof Error ? cause.message : String(cause)
+        while (profileId.value && dirty.value) {
+          const targetProfileId = profileId.value
+          const snapshot = clonePreferences(draft.value)
+          const saved = await appService.savePreferences({
+            profileId: targetProfileId,
+            preferences: snapshot,
+          })
+          if (profileId.value === targetProfileId) persisted.value = clonePreferences(saved)
         }
+      } catch (cause) {
+        error.value = cause instanceof Error ? cause.message : String(cause)
         throw cause
       } finally {
         saving.value = false
+        saveLoop = null
       }
-    })
-    return saveChain
+    })()
+    return saveLoop
   }
 
   function setStatsVisible(visible: boolean) {

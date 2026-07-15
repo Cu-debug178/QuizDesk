@@ -25,7 +25,14 @@ interface BrowserState {
 const STORAGE_KEY = 'quizdesk-browser-preview-v2'
 const DEFAULT_PROFILE_ID = 'profile-default'
 const SUBJECT_ID = 'subject-java'
-const emptyProgress = (): Progress => ({ attempts: 0, correct: 0, wrong: 0, consecutiveCorrect: 0, status: 'new' })
+const emptyProgress = (): Progress => ({
+  attempts: 0,
+  correct: 0,
+  wrong: 0,
+  consecutiveCorrect: 0,
+  status: 'new',
+  lastReviewedAt: null,
+})
 const defaultPreferences = (): ProfilePreferences => ({
   statsVisible: true,
   statsRatio: 0.22,
@@ -91,6 +98,7 @@ function progressKey(profileId: string, questionId: string) {
 
 function toQuestion(raw: (typeof legacySeed.questions)[number], profileId: string): Question {
   const source = sourceById.get(raw.sourceFileId)
+  const savedProgress = state.progress[progressKey(profileId, raw.id)]
   return {
     id: raw.id,
     legacyId: raw.id,
@@ -111,7 +119,7 @@ function toQuestion(raw: (typeof legacySeed.questions)[number], profileId: strin
     answerStatus: raw.answerStatus as Question['answerStatus'],
     studentAnswer: raw.studentAnswer,
     analysis: raw.analysis,
-    progress: state.progress[progressKey(profileId, raw.id)] ?? emptyProgress(),
+    progress: savedProgress ? { ...emptyProgress(), ...savedProgress } : emptyProgress(),
   }
 }
 
@@ -277,6 +285,7 @@ export const browserService = {
     const key = progressKey(input.profileId, input.questionId)
     const progress = { ...(state.progress[key] ?? emptyProgress()) }
     progress.attempts += 1
+    progress.lastReviewedAt = new Date().toISOString()
     if (isCorrect === true) {
       progress.correct += 1
       progress.consecutiveCorrect += 1
@@ -306,6 +315,7 @@ export const browserService = {
     if (!attempt) throw new Error('找不到需要改判的作答记录')
     const key = progressKey(attempt.input.profileId, attempt.input.questionId)
     const progress = { ...(state.progress[key] ?? emptyProgress()) }
+    progress.lastReviewedAt = new Date().toISOString()
     if (attempt.result.isCorrect === true) progress.correct = Math.max(0, progress.correct - 1)
     if (attempt.result.isCorrect === false) progress.wrong = Math.max(0, progress.wrong - 1)
     if (input.isCorrect) {
@@ -325,7 +335,7 @@ export const browserService = {
 
   async setProgressStatus(profileId: string, questionId: string, status: ProgressStatus): Promise<Progress> {
     const key = progressKey(profileId, questionId)
-    state.progress[key] = { ...(state.progress[key] ?? emptyProgress()), status }
+    state.progress[key] = { ...emptyProgress(), ...(state.progress[key] ?? {}), status }
     saveState()
     return state.progress[key]
   },

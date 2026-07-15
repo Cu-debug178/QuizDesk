@@ -6,6 +6,7 @@ export const progressSchema = z.object({
   wrong: z.number().int().nonnegative(),
   consecutiveCorrect: z.number().int().nonnegative(),
   status: z.enum(['new', 'mastered', 'weak', 'mistake']),
+  lastReviewedAt: z.string().nullable(),
 })
 
 export const profileSchema = z.object({ id: z.string(), name: z.string(), isActive: z.boolean() })

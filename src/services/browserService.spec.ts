@@ -87,4 +87,30 @@ describe('browser service parity', () => {
 
     expect((await service.bootstrap()).activeSession).toBeNull()
   })
+
+  it('normalizes progress from a cache created before review timestamps', async () => {
+    let service = await freshService()
+    const questionId = (await service.bootstrap()).questions[0]!.id
+    localStorage.setItem('quizdesk-browser-preview-v2', JSON.stringify({
+      profiles: [{ id: 'profile-default', name: '默认档案', isActive: true }],
+      activeProfileId: 'profile-default',
+      progress: {
+        [`profile-default:${questionId}`]: {
+          attempts: 1,
+          correct: 1,
+          wrong: 0,
+          consecutiveCorrect: 1,
+          status: 'new',
+        },
+      },
+      preferences: {},
+      activeSessions: {},
+      attempts: {},
+    }))
+    service = await freshService()
+
+    const progress = await service.setProgressStatus('profile-default', questionId, 'mastered')
+
+    expect(progress.lastReviewedAt).toBeNull()
+  })
 })

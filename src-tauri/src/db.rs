@@ -336,7 +336,7 @@ impl Database {
                     q.source_submitted_answer, q.explanation,
                     COALESCE(p.attempts_count, 0), COALESCE(p.correct_count, 0),
                     COALESCE(p.wrong_count, 0), COALESCE(p.consecutive_correct, 0),
-                    COALESCE(p.status, 'new')
+                    COALESCE(p.status, 'new'), p.last_reviewed_at
              FROM questions q
              JOIN question_origins qo ON qo.id = (
                  SELECT candidate.id
@@ -400,6 +400,7 @@ impl Database {
                     wrong: row.get(15)?,
                     consecutive_correct: row.get(16)?,
                     status: row.get(17)?,
+                    last_reviewed_at: row.get(18)?,
                 },
             });
         }
@@ -935,9 +936,9 @@ fn update_progress(
     correct: Option<bool>,
 ) -> AppResult<()> {
     let current = tx.query_row(
-        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
+        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status, last_reviewed_at FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
         params![profile_id, question_id],
-        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)? }),
+        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)?, last_reviewed_at: row.get(5)? }),
     ).optional()?;
     let mut progress = current.unwrap_or_default();
     progress.attempts += 1;
@@ -969,9 +970,9 @@ fn read_progress(
     question_id: &str,
 ) -> AppResult<ProgressDto> {
     Ok(connection.query_row(
-        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
+        "SELECT attempts_count, correct_count, wrong_count, consecutive_correct, status, last_reviewed_at FROM question_progress WHERE profile_id = ?1 AND question_id = ?2",
         params![profile_id, question_id],
-        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)? }),
+        |row| Ok(ProgressDto { attempts: row.get(0)?, correct: row.get(1)?, wrong: row.get(2)?, consecutive_correct: row.get(3)?, status: row.get(4)?, last_reviewed_at: row.get(5)? }),
     )?)
 }
 
@@ -1511,6 +1512,14 @@ mod tests {
         assert_eq!(bootstrap.stats.weak, 1);
         assert_eq!(bootstrap.stats.mistakes, 1);
         assert_eq!(bootstrap.stats.due_reviews, 1);
+        assert!(bootstrap
+            .questions
+            .iter()
+            .find(|question| question.id == first)
+            .unwrap()
+            .progress
+            .last_reviewed_at
+            .is_some());
     }
 
     #[test]

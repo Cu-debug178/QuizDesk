@@ -15,6 +15,13 @@ import { filterQuestions } from '../features/quiz/questionFilter'
 import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
 import { useWorkspaceStore } from './workspace'
 
+export interface SessionAttemptSummary {
+  attemptId: string
+  questionId: string
+  isCorrect: boolean | null
+  elapsedMs: number
+}
+
 export const useQuizStore = defineStore('quiz', () => {
   const workspace = useWorkspaceStore()
   const mode = ref<QuizMode>('quiz')
@@ -30,6 +37,7 @@ export const useQuizStore = defineStore('quiz', () => {
   const revealed = ref(false)
   const result = ref<boolean | null>(null)
   const attemptResult = ref<AttemptResult | null>(null)
+  const sessionAttempts = ref<SessionAttemptSummary[]>([])
   const submitting = ref(false)
   const error = ref('')
   const questionStartedAt = ref(Date.now())
@@ -49,6 +57,21 @@ export const useQuizStore = defineStore('quiz', () => {
       .map((sourceId) => workspace.sourceById.get(sourceId)?.originalName)
       .filter((name): name is string => Boolean(name))
   })
+  const sessionAccuracy = computed(() => {
+    const graded = sessionAttempts.value.filter(({ isCorrect }) => isCorrect !== null)
+    if (!graded.length) return null
+    const correct = graded.filter(({ isCorrect }) => isCorrect).length
+    return Math.round((correct / graded.length) * 100)
+  })
+  const sessionStreak = computed(() => sessionAttempts.value
+    .slice()
+    .reverse()
+    .findIndex(({ isCorrect }) => isCorrect !== true))
+  const consecutiveCorrect = computed(() => {
+    const firstNonCorrect = sessionStreak.value
+    return firstNonCorrect === -1 ? sessionAttempts.value.length : firstNonCorrect
+  })
+  const recentAttempts = computed(() => sessionAttempts.value.slice(-10))
 
   function resetQuestion() {
     questionVersion += 1
@@ -82,6 +105,7 @@ export const useQuizStore = defineStore('quiz', () => {
     )
     currentIndex.value = Math.min(Math.max(0, position), Math.max(0, questions.length - 1))
     sessionReport.value = null
+    sessionAttempts.value = []
     error.value = ''
     workspace.setActiveSession({
       id: nextSessionId,
@@ -157,7 +181,15 @@ export const useQuizStore = defineStore('quiz', () => {
   }
 
   function currentAnswer() {
-    if (currentQuestion.value?.questionType === 'fill_blank') return textAnswer.value.trim()
+    const question = currentQuestion.value
+    if (question?.questionType === 'fill_blank') return textAnswer.value.trim()
+    if (question?.questionType === 'true_false') {
+      const option = question.options.find(({ key }) => key === selected.value[0])
+      const content = option?.content.replace(/^\s*[A-Z]\s*[.．、]\s*/i, '').trim() ?? ''
+      if (/^(对|正确|true)$/i.test(content)) return '对'
+      if (/^(错|错误|false)$/i.test(content)) return '错'
+      return content
+    }
     return [...selected.value].sort().join('')
   }
 
@@ -177,20 +209,33 @@ export const useQuizStore = defineStore('quiz', () => {
   async function submit(manualCorrect?: boolean) {
     const question = currentQuestion.value
     const answer = currentAnswer()
-    if (!question || !workspace.activeProfileId || !sessionId.value || !answer || submitting.value) return
+    if (!question || !workspace.activeProfileId || !sessionId.value || submitting.value) return
+    if (!answer && manualCorrect === undefined) return
     submitting.value = true
     error.value = ''
     try {
-      const response = manualCorrect !== undefined && attemptResult.value
-        ? await appService.overrideAttempt(attemptResult.value.attemptId, manualCorrect)
-        : await appService.submitAttempt({
+      let response: AttemptResult
+      if (manualCorrect !== undefined && attemptResult.value) {
+        response = await appService.overrideAttempt(attemptResult.value.attemptId, manualCorrect)
+        const summary = sessionAttempts.value.find(({ attemptId }) => attemptId === response.attemptId)
+        if (summary) summary.isCorrect = manualCorrect
+      } else {
+        const elapsedMs = Date.now() - questionStartedAt.value
+        response = await appService.submitAttempt({
             sessionId: sessionId.value,
             profileId: workspace.activeProfileId,
             questionId: question.id,
             userAnswer: answer,
-            elapsedMs: Date.now() - questionStartedAt.value,
+            elapsedMs,
             manualCorrect,
           })
+        sessionAttempts.value.push({
+          attemptId: response.attemptId,
+          questionId: question.id,
+          isCorrect: response.isCorrect,
+          elapsedMs,
+        })
+      }
       question.progress = response.progress
       attemptResult.value = response
       result.value = response.isCorrect
@@ -270,6 +315,7 @@ export const useQuizStore = defineStore('quiz', () => {
     optionOrders.value = {}
     currentIndex.value = 0
     sessionReport.value = null
+    sessionAttempts.value = []
     workspace.setActiveSession(null)
     resetQuestion()
   }
@@ -288,12 +334,16 @@ export const useQuizStore = defineStore('quiz', () => {
     revealed,
     result,
     attemptResult,
+    sessionAttempts,
     submitting,
     error,
     quizQuestions,
     currentQuestion,
     currentOptionOrder,
     sessionSourceNames,
+    sessionAccuracy,
+    consecutiveCorrect,
+    recentAttempts,
     beginSession,
     restoreActiveSession,
     startQuiz,

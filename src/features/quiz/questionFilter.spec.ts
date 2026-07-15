@@ -8,6 +8,7 @@ const progress = {
   wrong: 0,
   consecutiveCorrect: 0,
   status: 'new' as const,
+  lastReviewedAt: null,
 }
 
 function question(
