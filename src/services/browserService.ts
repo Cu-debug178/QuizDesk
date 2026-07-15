@@ -1,29 +1,83 @@
 import legacySeed from '../../src-tauri/resources/legacy-question-bank.json'
-import type { AttemptResult, Bootstrap, OverrideAttemptInput, Profile, Progress, ProgressStatus, Question, SessionReport, StartSessionInput, SubmitAttemptInput } from '../types/app'
+import { activeSessionSchema, profilePreferencesSchema } from '../types/app'
+import type {
+  ActiveSession, AttemptResult, Bootstrap, OverrideAttemptInput, Profile, ProfilePreferences,
+  Progress, ProgressStatus, Question, SavePreferencesInput, Session, SessionReport,
+  SetSessionPositionInput, StartSessionInput, SubmitAttemptInput,
+} from '../types/app'
 import { checkAnswer } from '../utils/grading'
+
+interface BrowserAttempt {
+  input: SubmitAttemptInput
+  result: AttemptResult
+}
 
 interface BrowserState {
   profiles: Profile[]
   activeProfileId: string
   progress: Record<string, Progress>
+  preferences: Record<string, ProfilePreferences>
+  activeSessions: Record<string, ActiveSession>
+  attempts: Record<string, BrowserAttempt>
 }
 
-const STORAGE_KEY = 'quizdesk-browser-preview-v1'
+const STORAGE_KEY = 'quizdesk-browser-preview-v2'
+const DEFAULT_PROFILE_ID = 'profile-default'
+const SUBJECT_ID = 'subject-java'
 const emptyProgress = (): Progress => ({ attempts: 0, correct: 0, wrong: 0, consecutiveCorrect: 0, status: 'new' })
+const defaultPreferences = (): ProfilePreferences => ({
+  statsVisible: true,
+  statsRatio: 0.22,
+  shuffleOptions: false,
+  optionLabels: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'],
+  keyBindings: {},
+})
+
+function defaultState(): BrowserState {
+  return {
+    profiles: [{ id: DEFAULT_PROFILE_ID, name: '默认档案', isActive: true }],
+    activeProfileId: DEFAULT_PROFILE_ID,
+    progress: {},
+    preferences: { [DEFAULT_PROFILE_ID]: defaultPreferences() },
+    activeSessions: {},
+    attempts: {},
+  }
+}
 
 function loadState(): BrowserState {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as BrowserState | null
-    if (stored?.profiles?.length) return stored
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<BrowserState> | null
+    if (stored?.profiles?.length && stored.activeProfileId) {
+      const profileIds = new Set(stored.profiles.map(({ id }) => id))
+      const preferences: Record<string, ProfilePreferences> = {}
+      for (const profile of stored.profiles) {
+        const candidate = stored.preferences?.[profile.id]
+        preferences[profile.id] = candidate
+          ? profilePreferencesSchema.catch(defaultPreferences()).parse(candidate)
+          : defaultPreferences()
+      }
+      const activeSessions: Record<string, ActiveSession> = {}
+      for (const [profileId, candidate] of Object.entries(stored.activeSessions ?? {})) {
+        if (!profileIds.has(profileId)) continue
+        const parsed = activeSessionSchema.safeParse(candidate)
+        if (parsed.success) activeSessions[profileId] = parsed.data
+      }
+      return {
+        profiles: stored.profiles,
+        activeProfileId: stored.activeProfileId,
+        progress: stored.progress ?? {},
+        preferences,
+        activeSessions,
+        attempts: stored.attempts ?? {},
+      }
+    }
   } catch {
     // A malformed preview cache should not prevent the desktop UI from loading.
   }
-  return { profiles: [{ id: 'profile-default', name: '默认档案', isActive: true }], activeProfileId: 'profile-default', progress: {} }
+  return defaultState()
 }
 
 let state = loadState()
-const sessions = new Map<string, StartSessionInput>()
-const attempts = new Map<string, { input: SubmitAttemptInput; result: AttemptResult }>()
 const sourceById = new Map(legacySeed.sources.map((source) => [source.id, source]))
 
 function saveState() {
@@ -42,12 +96,16 @@ function toQuestion(raw: (typeof legacySeed.questions)[number], profileId: strin
     bankId: legacySeed.bank.id,
     source: raw.source,
     sourceType: source?.sourceType ?? raw.sourceType,
+    sourceFileIds: [raw.sourceFileId],
     originalNumber: raw.number,
     questionType: raw.questionType as Question['questionType'],
     typeLabel: raw.type,
     score: raw.score,
     stem: raw.stem,
-    options: raw.options.map((content, index) => ({ key: content.match(/^\s*([A-Z])/i)?.[1]?.toUpperCase() ?? String.fromCharCode(65 + index), content })),
+    options: raw.options.map((content, index) => ({
+      key: content.match(/^\s*([A-Z])/i)?.[1]?.toUpperCase() ?? String.fromCharCode(65 + index),
+      content,
+    })),
     answer: raw.answer,
     answerStatus: raw.answerStatus as Question['answerStatus'],
     studentAnswer: raw.studentAnswer,
@@ -56,13 +114,69 @@ function toQuestion(raw: (typeof legacySeed.questions)[number], profileId: strin
   }
 }
 
+function currentQuestions() {
+  return legacySeed.questions.map((question) => toQuestion(question, state.activeProfileId))
+}
+
+function profileStats(questions: Question[]) {
+  const attempts = questions.reduce((sum, question) => sum + question.progress.attempts, 0)
+  const correct = questions.reduce((sum, question) => sum + question.progress.correct, 0)
+  const wrong = questions.reduce((sum, question) => sum + question.progress.wrong, 0)
+  const graded = correct + wrong
+  return {
+    attempts,
+    correct,
+    wrong,
+    accuracy: graded ? Math.round((correct / graded) * 100) : null,
+    mastered: questions.filter((question) => question.progress.status === 'mastered').length,
+    weak: questions.filter((question) => question.progress.status === 'weak').length,
+    mistakes: questions.filter((question) => question.progress.status === 'mistake').length,
+    dueReviews: 0,
+  }
+}
+
+function validateOptionOrder(question: Question, optionOrder: string[]) {
+  const canonical = question.options.map(({ key }) => key).sort()
+  const actual = [...optionOrder].sort()
+  if (canonical.length !== optionOrder.length || canonical.some((key, index) => key !== actual[index])) {
+    throw new Error(`题目 ${question.id} 的选项显示顺序无效`)
+  }
+}
+
+function findActiveSession(sessionId: string) {
+  const entry = Object.entries(state.activeSessions).find(([, session]) => session.id === sessionId)
+  if (!entry) throw new Error('刷题场次不存在或已结束')
+  return entry
+}
+
 export const browserService = {
   async bootstrap(): Promise<Bootstrap> {
+    const questions = currentQuestions()
+    const linkedSources = new Set(legacySeed.questions.map((question) => question.sourceFileId))
     return {
       profiles: state.profiles,
       activeProfileId: state.activeProfileId,
-      banks: [{ ...legacySeed.bank, questionCount: legacySeed.questions.length }],
-      questions: legacySeed.questions.map((question) => toQuestion(question, state.activeProfileId)),
+      subjects: [{
+        id: SUBJECT_ID,
+        name: 'Java',
+        description: 'Java 相关题库',
+        accent: '#19764d',
+        sortOrder: 0,
+        questionCount: questions.length,
+        sourceCount: linkedSources.size,
+        bankCount: 1,
+      }],
+      banks: [{ ...legacySeed.bank, subjectId: SUBJECT_ID, questionCount: questions.length }],
+      sources: legacySeed.sources.map((source) => ({
+        id: source.id,
+        originalName: source.originalName,
+        sourceType: source.sourceType,
+        questionCount: legacySeed.questions.filter((question) => question.sourceFileId === source.id).length,
+      })),
+      questions,
+      preferences: state.preferences[state.activeProfileId] ?? defaultPreferences(),
+      activeSession: state.activeSessions[state.activeProfileId] ?? null,
+      stats: profileStats(questions),
       sourceFileCount: legacySeed.audit.sourceFiles,
       duplicateGroupCount: legacySeed.audit.duplicateGroups,
     }
@@ -77,48 +191,89 @@ export const browserService = {
     const profile = { id: crypto.randomUUID(), name: normalizedName, isActive: true }
     state.profiles = state.profiles.map((item) => ({ ...item, isActive: false })).concat(profile)
     state.activeProfileId = profile.id
+    state.preferences[profile.id] = defaultPreferences()
     saveState()
     return profile
   },
 
   async activateProfile(profileId: string): Promise<Bootstrap> {
+    if (!state.profiles.some((profile) => profile.id === profileId)) throw new Error('档案不存在')
     state.activeProfileId = profileId
     state.profiles = state.profiles.map((profile) => ({ ...profile, isActive: profile.id === profileId }))
     saveState()
     return this.bootstrap()
   },
 
-  async startSession(input: StartSessionInput): Promise<{ id: string; questionCount: number }> {
-    for (const [sessionId, session] of sessions) {
-      if (session.profileId === input.profileId) sessions.delete(sessionId)
+  async savePreferences(input: SavePreferencesInput): Promise<ProfilePreferences> {
+    if (!state.profiles.some((profile) => profile.id === input.profileId)) throw new Error('档案不存在')
+    const preferences = profilePreferencesSchema.parse(input.preferences)
+    state.preferences[input.profileId] = preferences
+    saveState()
+    return preferences
+  },
+
+  async startSession(input: StartSessionInput): Promise<Session> {
+    if (!input.questions.length) throw new Error('场次至少需要一道题')
+    if (!state.profiles.some((profile) => profile.id === input.profileId)) throw new Error('档案不存在')
+    if (state.activeSessions[input.profileId] && !input.replaceActive) throw new Error('当前档案存在未完成场次')
+    const questions = currentQuestions()
+    const seen = new Set<string>()
+    for (const item of input.questions) {
+      if (seen.has(item.questionId)) throw new Error('同一场次不能重复包含题目')
+      seen.add(item.questionId)
+      const question = questions.find(({ id }) => id === item.questionId)
+      if (!question || question.bankId !== input.bankId) throw new Error(`题目 ${item.questionId} 不属于当前题库`)
+      validateOptionOrder(question, item.optionOrder)
     }
-    const id = crypto.randomUUID()
-    sessions.set(id, input)
-    return { id, questionCount: input.questionIds.length }
+    const session: ActiveSession = {
+      id: crypto.randomUUID(),
+      bankId: input.bankId,
+      mode: input.mode,
+      currentPosition: 0,
+      questions: input.questions.map((question) => ({
+        questionId: question.questionId,
+        optionOrder: [...question.optionOrder],
+      })),
+    }
+    state.activeSessions[input.profileId] = session
+    saveState()
+    return { id: session.id, questionCount: session.questions.length }
+  },
+
+  async setSessionPosition(input: SetSessionPositionInput): Promise<void> {
+    const session = state.activeSessions[input.profileId]
+    if (!session || session.id !== input.sessionId || input.position < 0 || input.position >= session.questions.length) {
+      throw new Error('场次位置无效')
+    }
+    session.currentPosition = input.position
+    saveState()
   },
 
   async finishSession(sessionId: string): Promise<SessionReport> {
-    const session = sessions.get(sessionId)
-    if (!session) throw new Error('刷题场次不存在或已结束')
-    const sessionAttempts = [...attempts.values()].filter((attempt) => attempt.input.sessionId === sessionId)
+    const [profileId, session] = findActiveSession(sessionId)
+    const sessionAttempts = Object.values(state.attempts).filter((attempt) => attempt.input.sessionId === sessionId)
     const correct = sessionAttempts.filter((attempt) => attempt.result.isCorrect === true).length
     const wrong = sessionAttempts.filter((attempt) => attempt.result.isCorrect === false).length
     const graded = correct + wrong
     const report = {
       sessionId,
-      questionCount: session.questionIds.length,
+      questionCount: session.questions.length,
       attempts: sessionAttempts.length,
       correct,
       wrong,
       accuracy: graded ? Math.round((correct / graded) * 100) : 0,
       elapsedMs: sessionAttempts.reduce((sum, attempt) => sum + Math.max(0, attempt.input.elapsedMs), 0),
     }
-    sessions.delete(sessionId)
+    delete state.activeSessions[profileId]
+    saveState()
     return report
   },
 
   async submitAttempt(input: SubmitAttemptInput): Promise<AttemptResult> {
-    if (!sessions.has(input.sessionId)) throw new Error('刷题场次不存在，请重新开始')
+    const [, session] = findActiveSession(input.sessionId)
+    if (!session.questions.some(({ questionId }) => questionId === input.questionId)) {
+      throw new Error('题目不属于当前刷题场次')
+    }
     const raw = legacySeed.questions.find((question) => question.id === input.questionId)
     if (!raw) throw new Error('题目不存在')
     const automatic = checkAnswer({ questionType: raw.questionType as Question['questionType'], answer: raw.answer }, input.userAnswer)
@@ -136,7 +291,6 @@ export const browserService = {
       progress.status = 'mistake'
     }
     state.progress[key] = progress
-    saveState()
     const result: AttemptResult = {
       attemptId: crypto.randomUUID(),
       isCorrect,
@@ -146,12 +300,13 @@ export const browserService = {
       explanation: raw.analysis,
       progress,
     }
-    attempts.set(result.attemptId, { input, result })
+    state.attempts[result.attemptId] = { input, result }
+    saveState()
     return result
   },
 
   async overrideAttempt(input: OverrideAttemptInput): Promise<AttemptResult> {
-    const attempt = attempts.get(input.attemptId)
+    const attempt = state.attempts[input.attemptId]
     if (!attempt) throw new Error('找不到需要改判的作答记录')
     const key = progressKey(attempt.input.profileId, attempt.input.questionId)
     const progress = { ...(state.progress[key] ?? emptyProgress()) }
@@ -167,8 +322,8 @@ export const browserService = {
       progress.status = 'mistake'
     }
     state.progress[key] = progress
-    saveState()
     attempt.result = { ...attempt.result, isCorrect: input.isCorrect, gradingMethod: 'manual', progress }
+    saveState()
     return attempt.result
   },
 

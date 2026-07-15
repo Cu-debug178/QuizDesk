@@ -1,6 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
-import { attemptResultSchema, bootstrapSchema, profileSchema, progressSchema, sessionReportSchema } from '../types/app'
-import type { ProgressStatus, StartSessionInput, SubmitAttemptInput } from '../types/app'
+import {
+  attemptResultSchema, bootstrapSchema, profilePreferencesSchema, profileSchema, progressSchema,
+  sessionReportSchema, sessionSchema,
+} from '../types/app'
+import type {
+  ProgressStatus, SavePreferencesInput, StartSessionInput, SubmitAttemptInput,
+} from '../types/app'
 import { browserService } from './browserService'
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
@@ -19,9 +24,21 @@ export const appService = {
     return bootstrapSchema.parse(value)
   },
   async startSession(input: StartSessionInput) {
-    return isTauri()
-      ? await invoke<{ id: string; questionCount: number }>('start_session', { input })
+    const value = isTauri()
+      ? await invoke('start_session', { input })
       : await browserService.startSession(input)
+    return sessionSchema.parse(value)
+  },
+  async savePreferences(input: SavePreferencesInput) {
+    const value = isTauri()
+      ? await invoke('save_preferences', { input })
+      : await browserService.savePreferences(input)
+    return profilePreferencesSchema.parse(value)
+  },
+  async setSessionPosition(sessionId: string, profileId: string, position: number) {
+    const input = { sessionId, profileId, position }
+    if (isTauri()) await invoke<void>('set_session_position', { input })
+    else await browserService.setSessionPosition(input)
   },
   async finishSession(sessionId: string) {
     const input = { sessionId }

@@ -87,7 +87,11 @@ export const useQuizStore = defineStore('quiz', () => {
         profileId: data.value.activeProfileId,
         bankId: bank.value.id,
         mode: mode.value,
-        questionIds,
+        replaceActive: true,
+        questions: questions.map((question) => ({
+          questionId: question.id,
+          optionOrder: question.options.map((option) => option.key),
+        })),
       }
       const sessionPromise = sessionChain.then(() => appService.startSession(request))
       sessionChain = sessionPromise.catch(() => undefined)
