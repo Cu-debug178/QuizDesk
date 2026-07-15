@@ -41,6 +41,14 @@ pub fn activate_profile(
 }
 
 #[tauri::command]
+pub fn save_preferences(
+    input: SavePreferencesInput,
+    state: State<'_, AppState>,
+) -> Result<ProfilePreferencesDto, String> {
+    with_database(state, |database| database.save_preferences(input))
+}
+
+#[tauri::command]
 pub fn start_session(
     input: StartSessionInput,
     state: State<'_, AppState>,

@@ -36,6 +36,7 @@ pub fn run() {
             commands::bootstrap,
             commands::create_profile,
             commands::activate_profile,
+            commands::save_preferences,
             commands::start_session,
             commands::finish_session,
             commands::submit_attempt,

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{BufReader, Read},
     path::Path,
@@ -18,6 +18,7 @@ const MIGRATION_0002: &str =
     include_str!("../migrations/0002_subjects_preferences_and_session_options.sql");
 const LEGACY_SEED: &str = include_str!("../resources/legacy-question-bank.json");
 const UUID_NAMESPACE: Uuid = Uuid::from_u128(0x7db568c6_4a78_4b83_aee5_d616c58a57d8);
+const PREFERENCES_KEY: &str = "quizdesk.preferences.v1";
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -141,8 +142,13 @@ impl Database {
             .find(|profile| profile.is_active)
             .map(|profile| profile.id.clone())
             .ok_or_else(|| AppError::Validation("no active profile".into()))?;
+        let subjects = self.list_subjects()?;
         let banks = self.list_banks()?;
+        let sources = self.list_sources()?;
         let questions = self.list_questions(&active_profile_id)?;
+        let preferences = self.load_preferences(&active_profile_id)?;
+        let active_session = self.active_session(&active_profile_id)?;
+        let stats = self.profile_stats(&active_profile_id)?;
         let source_file_count =
             self.connection
                 .query_row("SELECT COUNT(*) FROM source_files", [], |row| row.get(0))?;
@@ -154,8 +160,13 @@ impl Database {
         Ok(BootstrapDto {
             profiles,
             active_profile_id,
+            subjects,
             banks,
+            sources,
             questions,
+            preferences,
+            active_session,
+            stats,
             source_file_count,
             duplicate_group_count,
         })
@@ -225,29 +236,135 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    fn list_banks(&self) -> AppResult<Vec<BankDto>> {
+    fn list_subjects(&self) -> AppResult<Vec<SubjectDto>> {
         let mut statement = self.connection.prepare(
-            "SELECT b.id, b.name, b.description, COUNT(q.id) FROM question_banks b LEFT JOIN questions q ON q.bank_id = b.id AND q.archived_at IS NULL WHERE b.archived_at IS NULL GROUP BY b.id ORDER BY b.created_at",
+            "SELECT s.id, s.name, s.description, s.accent, s.sort_order,
+                    COUNT(DISTINCT q.id), COUNT(DISTINCT qo.source_file_id), COUNT(DISTINCT b.id)
+             FROM subjects s
+             LEFT JOIN question_banks b ON b.subject_id = s.id AND b.archived_at IS NULL
+             LEFT JOIN questions q ON q.bank_id = b.id AND q.archived_at IS NULL
+             LEFT JOIN question_origins qo ON qo.question_id = q.id
+             WHERE s.archived_at IS NULL
+             GROUP BY s.id
+             ORDER BY s.sort_order, s.created_at, s.id",
         )?;
         let rows = statement.query_map([], |row| {
-            Ok(BankDto {
+            Ok(SubjectDto {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 description: row.get(2)?,
+                accent: row.get(3)?,
+                sort_order: row.get(4)?,
+                question_count: row.get(5)?,
+                source_count: row.get(6)?,
+                bank_count: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn list_sources(&self) -> AppResult<Vec<SourceSummaryDto>> {
+        let mut statement = self.connection.prepare(
+            "SELECT sf.id, sf.original_name, sf.source_type, COUNT(DISTINCT qo.question_id)
+             FROM source_files sf
+             LEFT JOIN question_origins qo ON qo.source_file_id = sf.id
+             GROUP BY sf.id
+             ORDER BY sf.created_at, sf.original_name, sf.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SourceSummaryDto {
+                id: row.get(0)?,
+                original_name: row.get(1)?,
+                source_type: row.get(2)?,
                 question_count: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn list_questions(&self, profile_id: &str) -> AppResult<Vec<QuestionDto>> {
+    fn list_banks(&self) -> AppResult<Vec<BankDto>> {
         let mut statement = self.connection.prepare(
-            "SELECT q.id, q.legacy_id, q.bank_id, q.source_label, sf.source_type, qo.original_number, q.question_type, q.score, q.stem, json_extract(q.answer_data, '$.raw'), q.answer_status, q.source_submitted_answer, q.explanation, COALESCE(p.attempts_count, 0), COALESCE(p.correct_count, 0), COALESCE(p.wrong_count, 0), COALESCE(p.consecutive_correct, 0), COALESCE(p.status, 'new') FROM questions q JOIN question_origins qo ON qo.question_id = q.id JOIN source_files sf ON sf.id = qo.source_file_id LEFT JOIN question_progress p ON p.question_id = q.id AND p.profile_id = ?1 WHERE q.archived_at IS NULL ORDER BY q.source_label, qo.original_number",
+            "SELECT b.id, b.subject_id, b.name, b.description, COUNT(DISTINCT q.id)
+             FROM question_banks b
+             LEFT JOIN questions q ON q.bank_id = b.id AND q.archived_at IS NULL
+             WHERE b.archived_at IS NULL
+             GROUP BY b.id
+             ORDER BY b.created_at, b.id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut banks = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let subject_id: Option<String> = row.get(1)?;
+            banks.push(BankDto {
+                subject_id: subject_id.ok_or_else(|| {
+                    AppError::Validation(format!("question bank {id} has no subject_id assignment"))
+                })?,
+                id,
+                name: row.get(2)?,
+                description: row.get(3)?,
+                question_count: row.get(4)?,
+            });
+        }
+        Ok(banks)
+    }
+
+    pub fn list_questions(&self, profile_id: &str) -> AppResult<Vec<QuestionDto>> {
+        let mut source_file_ids_by_question = HashMap::<String, Vec<String>>::new();
+        {
+            let mut origin_statement = self.connection.prepare(
+                "SELECT DISTINCT question_id, source_file_id
+                 FROM question_origins
+                 ORDER BY question_id, source_file_id",
+            )?;
+            let origins = origin_statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for origin in origins {
+                let (question_id, source_file_id) = origin?;
+                source_file_ids_by_question
+                    .entry(question_id)
+                    .or_default()
+                    .push(source_file_id);
+            }
+        }
+
+        let mut statement = self.connection.prepare(
+            "SELECT q.id, q.legacy_id, q.bank_id, q.source_label, sf.source_type,
+                    qo.original_number, q.question_type, q.score, q.stem,
+                    json_extract(q.answer_data, '$.raw'), q.answer_status,
+                    q.source_submitted_answer, q.explanation,
+                    COALESCE(p.attempts_count, 0), COALESCE(p.correct_count, 0),
+                    COALESCE(p.wrong_count, 0), COALESCE(p.consecutive_correct, 0),
+                    COALESCE(p.status, 'new')
+             FROM questions q
+             JOIN question_origins qo ON qo.id = (
+                 SELECT candidate.id
+                 FROM question_origins candidate
+                 WHERE candidate.question_id = q.id
+                 ORDER BY candidate.source_file_id,
+                          candidate.original_number IS NULL,
+                          candidate.original_number,
+                          candidate.id
+                 LIMIT 1
+             )
+             JOIN source_files sf ON sf.id = qo.source_file_id
+             LEFT JOIN question_progress p
+               ON p.question_id = q.id AND p.profile_id = ?1
+             WHERE q.archived_at IS NULL
+             ORDER BY q.source_label, qo.original_number, q.id",
         )?;
         let mut rows = statement.query([profile_id])?;
         let mut questions = Vec::new();
         while let Some(row) = rows.next()? {
             let question_id: String = row.get(0)?;
+            let source_file_ids = source_file_ids_by_question
+                .remove(&question_id)
+                .ok_or_else(|| {
+                    AppError::Validation(format!(
+                        "question {question_id} has no source file origin"
+                    ))
+                })?;
             let question_type: String = row.get(6)?;
             let mut option_statement = self.connection.prepare(
                 "SELECT option_key, content FROM question_options WHERE question_id = ?1 ORDER BY position",
@@ -266,6 +383,7 @@ impl Database {
                 bank_id: row.get(2)?,
                 source: row.get(3)?,
                 source_type: row.get(4)?,
+                source_file_ids,
                 original_number: row.get(5)?,
                 type_label: type_label(&question_type).to_owned(),
                 question_type,
@@ -286,6 +404,109 @@ impl Database {
             });
         }
         Ok(questions)
+    }
+
+    pub fn load_preferences(&self, profile_id: &str) -> AppResult<ProfilePreferencesDto> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT value_json FROM profile_preferences WHERE profile_id = ?1 AND key = ?2",
+                params![profile_id, PREFERENCES_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(ProfilePreferencesDto::default());
+        };
+        let Ok(preferences) = serde_json::from_str::<ProfilePreferencesDto>(&raw) else {
+            return Ok(ProfilePreferencesDto::default());
+        };
+        Ok(validate_preferences(preferences).unwrap_or_default())
+    }
+
+    pub fn save_preferences(
+        &mut self,
+        input: SavePreferencesInput,
+    ) -> AppResult<ProfilePreferencesDto> {
+        let preferences = validate_preferences(input.preferences)?;
+        let value = serde_json::to_string(&preferences)?;
+        self.connection.execute(
+            "INSERT INTO profile_preferences(profile_id, key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+             ON CONFLICT(profile_id, key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = CURRENT_TIMESTAMP",
+            params![input.profile_id, PREFERENCES_KEY, value],
+        )?;
+        Ok(preferences)
+    }
+
+    pub fn active_session(&self, profile_id: &str) -> AppResult<Option<ActiveSessionDto>> {
+        let session: Option<(String, String, String, i64)> = self
+            .connection
+            .query_row(
+                "SELECT id, bank_id, mode, current_position
+                 FROM quiz_sessions
+                 WHERE profile_id = ?1 AND status = 'active'
+                 ORDER BY started_at DESC, id DESC
+                 LIMIT 1",
+                [profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((id, bank_id, mode, current_position)) = session else {
+            return Ok(None);
+        };
+        let mut statement = self.connection.prepare(
+            "SELECT question_id FROM session_questions WHERE session_id = ?1 ORDER BY position",
+        )?;
+        let question_ids = statement
+            .query_map([&id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(ActiveSessionDto {
+            id,
+            bank_id,
+            mode,
+            current_position,
+            question_ids,
+        }))
+    }
+
+    fn profile_stats(&self, profile_id: &str) -> AppResult<ProfileStatsDto> {
+        let (attempts, correct, wrong): (i64, i64, i64) = self.connection.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN is_correct = 0 THEN 1 ELSE 0 END), 0)
+             FROM attempts
+             WHERE profile_id = ?1",
+            [profile_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (mastered, weak, mistakes, due_reviews): (i64, i64, i64, i64) = self
+            .connection
+            .query_row(
+                "SELECT
+                   COALESCE(SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status = 'weak' THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status = 'mistake' THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN next_review_at IS NOT NULL AND next_review_at <= CURRENT_TIMESTAMP THEN 1 ELSE 0 END), 0)
+                 FROM question_progress
+                 WHERE profile_id = ?1",
+                [profile_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+        let graded = correct + wrong;
+        Ok(ProfileStatsDto {
+            attempts,
+            correct,
+            wrong,
+            accuracy: (graded > 0)
+                .then(|| ((correct as f64 * 100.0) / graded as f64).round() as i64),
+            mastered,
+            weak,
+            mistakes,
+            due_reviews,
+        })
     }
 
     pub fn start_session(&mut self, input: StartSessionInput) -> AppResult<SessionDto> {
@@ -432,6 +653,43 @@ impl Database {
         )?;
         read_progress(&self.connection, profile_id, question_id)
     }
+}
+
+fn validate_preferences(
+    mut preferences: ProfilePreferencesDto,
+) -> AppResult<ProfilePreferencesDto> {
+    if !(0.17..=0.34).contains(&preferences.stats_ratio) {
+        return Err(AppError::Validation(
+            "统计面板比例必须在 0.17 到 0.34 之间".into(),
+        ));
+    }
+    if preferences.option_labels.len() != 9 {
+        return Err(AppError::Validation("选项标记必须恰好提供 9 个值".into()));
+    }
+    let trimmed_labels: Vec<String> = preferences
+        .option_labels
+        .iter()
+        .map(|label| label.trim().to_owned())
+        .collect();
+    if trimmed_labels.iter().any(String::is_empty) {
+        return Err(AppError::Validation("选项标记不能为空".into()));
+    }
+    let normalized_labels: HashSet<String> = trimmed_labels
+        .iter()
+        .map(|label| label.to_lowercase())
+        .collect();
+    if normalized_labels.len() != 9 {
+        return Err(AppError::Validation(
+            "选项标记忽略大小写和首尾空格后必须唯一".into(),
+        ));
+    }
+    if !preferences.key_bindings.is_object() {
+        return Err(AppError::Validation(
+            "快捷键配置必须是动作到按键数组的对象".into(),
+        ));
+    }
+    preferences.option_labels = trimmed_labels;
+    Ok(preferences)
 }
 
 fn prepare_source_files(
@@ -740,6 +998,17 @@ fn type_label(question_type: &str) -> &'static str {
 mod tests {
     use super::*;
 
+    fn assert_default_preferences(preferences: &ProfilePreferencesDto) {
+        assert!(preferences.stats_visible);
+        assert_eq!(preferences.stats_ratio, 0.22);
+        assert!(!preferences.shuffle_options);
+        assert_eq!(
+            preferences.option_labels,
+            ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
+        );
+        assert_eq!(preferences.key_bindings, serde_json::json!({}));
+    }
+
     #[test]
     fn migration_v2_reconciles_subjects_and_active_sessions() {
         let connection = Connection::open_in_memory().unwrap();
@@ -797,6 +1066,326 @@ mod tests {
             )
             .unwrap();
         assert_eq!(correct_judge_options, 120);
+    }
+
+    #[test]
+    fn bootstrap_exposes_subject_sources_and_profile_preferences() {
+        let database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+
+        assert_eq!(bootstrap.subjects.len(), 1);
+        assert_eq!(bootstrap.subjects[0].id, "subject-java");
+        assert_eq!(bootstrap.subjects[0].question_count, 374);
+        assert_eq!(bootstrap.subjects[0].source_count, 9);
+        assert_eq!(bootstrap.subjects[0].bank_count, 1);
+        assert_eq!(bootstrap.banks[0].subject_id, "subject-java");
+        assert_eq!(bootstrap.sources.len(), 11);
+        assert_eq!(bootstrap.questions.len(), 374);
+        assert!(bootstrap
+            .questions
+            .iter()
+            .all(|question| !question.source_file_ids.is_empty()));
+        assert_default_preferences(&bootstrap.preferences);
+        assert!(bootstrap.active_session.is_none());
+        assert_eq!(bootstrap.stats.attempts, 0);
+        assert_eq!(bootstrap.stats.accuracy, None);
+        assert_eq!(bootstrap.source_file_count, 11);
+        assert_eq!(bootstrap.duplicate_group_count, 24);
+    }
+
+    #[test]
+    fn preferences_are_isolated_by_profile() {
+        let mut database = Database::in_memory().unwrap();
+        let first = database.bootstrap().unwrap().active_profile_id;
+        let second = database.create_profile("第二档案").unwrap().id;
+
+        database
+            .save_preferences(SavePreferencesInput {
+                profile_id: second.clone(),
+                preferences: ProfilePreferencesDto {
+                    stats_visible: false,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+
+        assert!(database.load_preferences(&first).unwrap().stats_visible);
+        assert!(!database.load_preferences(&second).unwrap().stats_visible);
+    }
+
+    #[test]
+    fn malformed_persisted_preference_json_falls_back_without_preventing_bootstrap() {
+        let database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+        database
+            .connection
+            .execute(
+                "INSERT INTO profile_preferences(profile_id, key, value_json) VALUES (?1, 'quizdesk.preferences.v1', '{not-json')",
+                [&profile_id],
+            )
+            .unwrap();
+
+        let bootstrap = database.bootstrap().unwrap();
+
+        assert_eq!(bootstrap.active_profile_id, profile_id);
+        assert_default_preferences(&bootstrap.preferences);
+        assert_eq!(bootstrap.questions.len(), 374);
+    }
+
+    #[test]
+    fn typed_invalid_persisted_preferences_fall_back_to_defaults() {
+        let database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+        let invalid_values = [
+            serde_json::json!({
+                "statsVisible": false,
+                "statsRatio": 0.9,
+                "shuffleOptions": true,
+                "optionLabels": ["A", "B", "C", "D", "E", "F", "G", "H", "I"],
+                "keyBindings": {}
+            }),
+            serde_json::json!({
+                "statsVisible": false,
+                "statsRatio": 0.22,
+                "shuffleOptions": true,
+                "optionLabels": ["A", "B", "C", "D", "E", "F", "G", "H", "a"],
+                "keyBindings": {}
+            }),
+            serde_json::json!({
+                "statsVisible": false,
+                "statsRatio": 0.22,
+                "shuffleOptions": true,
+                "optionLabels": ["A", "B", "C", "D", "E", "F", "G", "H", "I"],
+                "keyBindings": []
+            }),
+        ];
+
+        for value in invalid_values {
+            database
+                .connection
+                .execute(
+                    "INSERT INTO profile_preferences(profile_id, key, value_json, updated_at)
+                     VALUES (?1, 'quizdesk.preferences.v1', ?2, CURRENT_TIMESTAMP)
+                     ON CONFLICT(profile_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP",
+                    params![profile_id, value.to_string()],
+                )
+                .unwrap();
+
+            assert_default_preferences(&database.bootstrap().unwrap().preferences);
+        }
+    }
+
+    #[test]
+    fn save_preferences_rejects_out_of_range_stats_ratio() {
+        let mut database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+
+        for stats_ratio in [0.169, 0.341] {
+            let error = database
+                .save_preferences(SavePreferencesInput {
+                    profile_id: profile_id.clone(),
+                    preferences: ProfilePreferencesDto {
+                        stats_ratio,
+                        ..Default::default()
+                    },
+                })
+                .unwrap_err();
+            assert!(matches!(error, AppError::Validation(_)));
+            assert!(error.to_string().contains("统计面板比例"));
+        }
+    }
+
+    #[test]
+    fn save_preferences_rejects_invalid_option_labels() {
+        let mut database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+        let invalid_labels = [
+            vec!["A", "B", "C", "D", "E", "F", "G", "H"],
+            vec!["A", "B", "C", "D", "E", "F", "G", "H", " a "],
+            vec!["A", "B", "C", "D", "E", "F", "G", "H", "   "],
+        ];
+
+        for labels in invalid_labels {
+            let error = database
+                .save_preferences(SavePreferencesInput {
+                    profile_id: profile_id.clone(),
+                    preferences: ProfilePreferencesDto {
+                        option_labels: labels.into_iter().map(str::to_owned).collect(),
+                        ..Default::default()
+                    },
+                })
+                .unwrap_err();
+            assert!(matches!(error, AppError::Validation(_)));
+            assert!(error.to_string().contains("选项标记"));
+        }
+    }
+
+    #[test]
+    fn save_preferences_requires_object_key_bindings() {
+        let mut database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+        let error = database
+            .save_preferences(SavePreferencesInput {
+                profile_id,
+                preferences: ProfilePreferencesDto {
+                    key_bindings: serde_json::json!([]),
+                    ..Default::default()
+                },
+            })
+            .unwrap_err();
+
+        assert!(matches!(error, AppError::Validation(_)));
+        assert!(error.to_string().contains("快捷键配置"));
+    }
+
+    #[test]
+    fn save_preferences_uses_one_versioned_row_per_profile() {
+        let mut database = Database::in_memory().unwrap();
+        let profile_id = database.bootstrap().unwrap().active_profile_id;
+
+        for stats_visible in [false, true] {
+            database
+                .save_preferences(SavePreferencesInput {
+                    profile_id: profile_id.clone(),
+                    preferences: ProfilePreferencesDto {
+                        stats_visible,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+        }
+
+        let rows: i64 = database
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM profile_preferences WHERE profile_id = ?1 AND key = 'quizdesk.preferences.v1'",
+                [&profile_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(
+            database
+                .load_preferences(&profile_id)
+                .unwrap()
+                .stats_visible
+        );
+    }
+
+    #[test]
+    fn questions_with_multiple_origins_are_returned_once_with_stable_source_ids() {
+        let database = Database::in_memory().unwrap();
+        let bootstrap = database.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id;
+        let question = &bootstrap.questions[0];
+        let second_source = bootstrap
+            .sources
+            .iter()
+            .find(|source| !question.source_file_ids.contains(&source.id))
+            .unwrap();
+        database
+            .connection
+            .execute(
+                "INSERT INTO question_origins(id, question_id, source_file_id, original_number, source_locator, raw_snapshot)
+                 VALUES (?1, ?2, ?3, 99999, 'test:second-origin', '{}')",
+                params![Uuid::new_v4().to_string(), question.id, second_source.id],
+            )
+            .unwrap();
+
+        let questions = database.list_questions(&profile_id).unwrap();
+        let reloaded = questions
+            .iter()
+            .find(|candidate| candidate.id == question.id)
+            .unwrap();
+        let mut expected = question.source_file_ids.clone();
+        expected.push(second_source.id.clone());
+        expected.sort();
+        expected.dedup();
+
+        assert_eq!(questions.len(), 374);
+        assert_eq!(reloaded.source_file_ids, expected);
+    }
+
+    #[test]
+    fn list_banks_rejects_missing_subject_assignment() {
+        let database = Database::in_memory().unwrap();
+        let bank_id = database.bootstrap().unwrap().banks[0].id.clone();
+        database
+            .connection
+            .execute(
+                "UPDATE question_banks SET subject_id = NULL WHERE id = ?1",
+                [&bank_id],
+            )
+            .unwrap();
+
+        let error = database.list_banks().unwrap_err();
+
+        assert!(matches!(error, AppError::Validation(_)));
+        assert!(error.to_string().contains(&bank_id));
+        assert!(error.to_string().contains("subject"));
+    }
+
+    #[test]
+    fn bootstrap_reports_active_session_and_profile_stats() {
+        let mut database = Database::in_memory().unwrap();
+        let initial = database.bootstrap().unwrap();
+        let profile_id = initial.active_profile_id;
+        let bank_id = initial.banks[0].id.clone();
+        let first = initial.questions[0].id.clone();
+        let second = initial.questions[1].id.clone();
+        let third = initial.questions[2].id.clone();
+        let question_ids = vec![second.clone(), first.clone()];
+        let session = database
+            .start_session(StartSessionInput {
+                profile_id: profile_id.clone(),
+                bank_id: bank_id.clone(),
+                mode: "quiz".into(),
+                question_ids: question_ids.clone(),
+            })
+            .unwrap();
+
+        for (question_id, is_correct) in [(&first, true), (&second, false), (&first, true)] {
+            database
+                .submit_attempt(SubmitAttemptInput {
+                    session_id: session.id.clone(),
+                    profile_id: profile_id.clone(),
+                    question_id: question_id.clone(),
+                    user_answer: "test".into(),
+                    elapsed_ms: 100,
+                    manual_correct: Some(is_correct),
+                })
+                .unwrap();
+        }
+        database
+            .set_progress_status(&profile_id, &first, "mastered")
+            .unwrap();
+        database
+            .set_progress_status(&profile_id, &third, "weak")
+            .unwrap();
+        database
+            .connection
+            .execute(
+                "UPDATE question_progress SET next_review_at = '2000-01-01 00:00:00' WHERE profile_id = ?1 AND question_id = ?2",
+                params![profile_id, third],
+            )
+            .unwrap();
+
+        let bootstrap = database.bootstrap().unwrap();
+        let active = bootstrap.active_session.unwrap();
+
+        assert_eq!(active.id, session.id);
+        assert_eq!(active.bank_id, bank_id);
+        assert_eq!(active.mode, "quiz");
+        assert_eq!(active.current_position, 0);
+        assert_eq!(active.question_ids, question_ids);
+        assert_eq!(bootstrap.stats.attempts, 3);
+        assert_eq!(bootstrap.stats.correct, 2);
+        assert_eq!(bootstrap.stats.wrong, 1);
+        assert_eq!(bootstrap.stats.accuracy, Some(67));
+        assert_eq!(bootstrap.stats.mastered, 1);
+        assert_eq!(bootstrap.stats.weak, 1);
+        assert_eq!(bootstrap.stats.mistakes, 1);
+        assert_eq!(bootstrap.stats.due_reviews, 1);
     }
 
     #[test]
