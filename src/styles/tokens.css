@@ -1,0 +1,49 @@
+:root {
+  font-family: "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: #1c2924;
+  background: #f4f6f3;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  letter-spacing: 0;
+  --ink: #1c2924;
+  --muted: #68756e;
+  --soft-muted: #8d9892;
+  --line: #d8dfda;
+  --line-strong: #c3cec7;
+  --surface: #ffffff;
+  --canvas: #f4f6f3;
+  --green: #1d704b;
+  --green-deep: #15543a;
+  --green-soft: #e8f3ec;
+  --blue: #3d6f91;
+  --blue-soft: #e9f0f5;
+  --amber: #a36d1e;
+  --amber-soft: #fbf2df;
+  --coral: #a65246;
+  --coral-soft: #f8e9e5;
+  --shadow: 0 12px 32px rgb(26 43 34 / 0.08);
+}
+
+* { box-sizing: border-box; }
+html, body, #app { min-height: 100%; }
+body { margin: 0; min-width: 320px; min-height: 100vh; overflow-x: hidden; background: var(--canvas); }
+button, input, select, textarea { font: inherit; letter-spacing: 0; }
+button, a, select { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.52; }
+a { color: inherit; text-decoration: none; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid #4b9a73;
+  outline-offset: 3px;
+}
+h1, h2, h3, p { text-wrap: pretty; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
