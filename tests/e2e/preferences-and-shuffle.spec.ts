@@ -2,7 +2,10 @@ import { expect, test } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.clear()
+    if (!sessionStorage.getItem('quizdesk-e2e-storage-cleared')) {
+      localStorage.clear()
+      sessionStorage.setItem('quizdesk-e2e-storage-cleared', 'true')
+    }
     Math.random = () => 0
   })
 })
@@ -67,4 +70,62 @@ test('keeps option labels, shuffle defaults, and shortcuts isolated by profile',
   await expect(page.getByRole('group', { name: '选择选项位置 1' }).getByText('Q', { exact: true })).toBeVisible()
   await expect(page.getByRole('group', { name: '查看答案' }).getByText('V', { exact: true })).toBeVisible()
   expect(pageErrors).toEqual([])
+})
+
+test('restores persisted shuffled option order and grades canonical answer', async ({ page }) => {
+  test.setTimeout(60_000)
+  const pageErrors: string[] = []
+  const consoleErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  })
+
+  await page.goto('/#/subjects/subject-java')
+  await page.getByRole('button', { name: /自定义组题/ }).click()
+
+  const composer = page.getByRole('dialog', { name: '自定义组题' })
+  await composer.getByRole('button', { name: '清空来源' }).click()
+  await composer.getByRole('checkbox', { name: '线上测试3.mhtml' }).check()
+  await composer.getByRole('textbox', { name: '关键词' }).fill('用于指定JavaBean的完整类名')
+  await expect(composer.getByText('将抽取 1 道题')).toBeVisible()
+  await composer.getByRole('spinbutton', { name: '题目数量' }).fill('1')
+  await composer.getByRole('checkbox', { name: '随机选项顺序' }).check()
+  await composer.getByRole('button', { name: /开始本组/ }).click()
+
+  await expect(page).toHaveURL(/#\/quiz\//)
+  await expect(page.getByText('用于指定JavaBean的完整类名', { exact: false })).toBeVisible()
+  const optionButtons = page.locator('.focus-option-list > button')
+  const originalSnapshot = await optionButtons.evaluateAll((buttons) => buttons.map((button) => ({
+    label: button.querySelector('kbd')?.textContent?.trim() ?? '',
+    text: button.querySelector('span')?.textContent?.trim() ?? '',
+  })))
+  expect(originalSnapshot.map(({ text }) => text)).not.toEqual(['class', 'name', 'id', 'scope'])
+
+  await page.getByRole('link', { name: '学科', exact: true }).click()
+  await expect(page.getByText('继续上次练习', { exact: true })).toBeVisible()
+  await page.reload()
+  const continueSession = page.getByRole('link').filter({
+    has: page.getByText('继续上次练习', { exact: true }),
+  })
+  await expect(continueSession).toBeVisible()
+  await continueSession.click()
+
+  await expect(page).toHaveURL(/#\/quiz\//)
+  await expect(optionButtons).toHaveCount(4)
+  const restoredSnapshot = await optionButtons.evaluateAll((buttons) => buttons.map((button) => ({
+    label: button.querySelector('kbd')?.textContent?.trim() ?? '',
+    text: button.querySelector('span')?.textContent?.trim() ?? '',
+  })))
+  expect(restoredSnapshot).toEqual(originalSnapshot)
+
+  const canonicalAnswer = optionButtons.filter({ has: page.getByText('class', { exact: true }) })
+  await expect(canonicalAnswer.locator('kbd')).not.toHaveText('A')
+  await canonicalAnswer.click()
+  await expect(page.getByText('回答正确', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /完成本组/ }).click()
+  await expect(page.getByText('本组已完成', { exact: true })).toBeVisible()
+
+  expect(pageErrors).toEqual([])
+  expect(consoleErrors).toEqual([])
 })

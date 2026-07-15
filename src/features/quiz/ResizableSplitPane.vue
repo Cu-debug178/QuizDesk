@@ -2,6 +2,11 @@
 export function clampStatsRatio(value: number) {
   return Math.min(0.34, Math.max(0.17, value))
 }
+
+export function splitGridTemplate(value: number) {
+  const statsFactor = clampStatsRatio(value) * 100
+  return `minmax(0, ${100 - statsFactor}fr) 12px minmax(240px, ${statsFactor}fr)`
+}
 </script>
 
 <script setup lang="ts">
@@ -19,7 +24,7 @@ const narrow = ref(false)
 const dragging = ref(false)
 const safeRatio = computed(() => clampStatsRatio(props.ratio))
 const gridStyle = computed(() => ({
-  gridTemplateColumns: `minmax(0, ${1 - safeRatio.value}fr) 12px minmax(240px, ${safeRatio.value}fr)`,
+  gridTemplateColumns: splitGridTemplate(safeRatio.value),
 }))
 let mediaQuery: MediaQueryList | undefined
 
