@@ -65,14 +65,17 @@ const editorSnapshot = computed(() => JSON.stringify({
   keyBindings: keyBindings.value,
 }))
 const dirty = computed(() => editorSnapshot.value !== baseline.value)
+const normalizedEffectiveBindings = computed<CompleteKeyBindings>(() => Object.fromEntries(
+  actionDefinitions.map(({ id }) => [
+    id,
+    [...(bindingValidation.value.normalized[id] ?? keyBindings.value[id])],
+  ]),
+) as CompleteKeyBindings)
 const candidate = computed<ProfilePreferences>(() => ({
   ...preferences.draft,
   optionLabels: optionLabels.value.map((label) => label.trim()),
   shuffleOptions: shuffleOptions.value,
-  keyBindings: Object.fromEntries(actionDefinitions.map(({ id }) => [
-    id,
-    [...(bindingValidation.value.normalized[id] ?? keyBindings.value[id])],
-  ])),
+  keyBindings: bindingOverrides(normalizedEffectiveBindings.value),
 }))
 const schemaValid = computed(() => profilePreferencesSchema.safeParse(candidate.value).success)
 const canSave = computed(() => (
@@ -85,6 +88,16 @@ const canSave = computed(() => (
 
 function createDefaultBindings(): CompleteKeyBindings {
   return Object.fromEntries(actionDefinitions.map(({ id }) => [id, [...defaultKeyBindings[id]]])) as CompleteKeyBindings
+}
+
+function bindingOverrides(bindings: CompleteKeyBindings): ProfilePreferences['keyBindings'] {
+  return Object.fromEntries(actionDefinitions.flatMap(({ id }) => {
+    const chords = bindings[id]
+    const defaults = defaultKeyBindings[id]
+    const unchanged = chords.length === defaults.length
+      && chords.every((chord, index) => chord === defaults[index])
+    return unchanged ? [] : [[id, [...chords]]]
+  }))
 }
 
 function effectiveBindings(source: ProfilePreferences): CompleteKeyBindings {

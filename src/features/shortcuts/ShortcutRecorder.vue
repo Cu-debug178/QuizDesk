@@ -51,6 +51,12 @@ function handleKeydown(event: KeyboardEvent) {
   emit('record', chord)
 }
 
+function containFocus(event: FocusEvent) {
+  if (!props.open || !dialog.value) return
+  const target = event.target
+  if (target instanceof Node && !dialog.value.contains(target)) dialog.value.focus()
+}
+
 watch(() => props.open, (open) => {
   if (open) {
     captured.value = false
@@ -67,8 +73,14 @@ watch(() => props.open, (open) => {
   if (target?.isConnected) void nextTick(() => target.focus())
 }, { immediate: true })
 
-onMounted(() => window.addEventListener('keydown', handleKeydown, true))
-onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown, true))
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown, true)
+  document.addEventListener('focusin', containFocus)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown, true)
+  document.removeEventListener('focusin', containFocus)
+})
 </script>
 
 <template>

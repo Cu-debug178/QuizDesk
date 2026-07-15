@@ -85,4 +85,16 @@ describe('ShortcutRecorder', () => {
 
     expect(document.activeElement).toBe(trigger)
   })
+
+  it('redirects programmatic focus back into the open dialog', async () => {
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    const wrapper = render()
+    await wrapper.vm.$nextTick()
+
+    outside.focus()
+    await wrapper.vm.$nextTick()
+
+    expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element)
+  })
 })
