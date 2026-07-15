@@ -21,8 +21,34 @@ function clonePreferences(preferences: ProfilePreferences): ProfilePreferences {
   }
 }
 
+function equalOrderedStrings(first: readonly string[], second: readonly string[]) {
+  return first.length === second.length
+    && first.every((value, index) => value === second[index])
+}
+
+function equalKeyBindings(
+  first: ProfilePreferences['keyBindings'],
+  second: ProfilePreferences['keyBindings'],
+) {
+  const firstActionIds = Object.keys(first)
+  if (firstActionIds.length !== Object.keys(second).length) return false
+  return firstActionIds.every((actionId) => {
+    const firstChords = first[actionId]
+    const secondChords = second[actionId]
+    return Boolean(
+      firstChords
+      && secondChords
+      && equalOrderedStrings(firstChords, secondChords),
+    )
+  })
+}
+
 function equalPreferences(first: ProfilePreferences, second: ProfilePreferences) {
-  return JSON.stringify(first) === JSON.stringify(second)
+  return first.statsVisible === second.statsVisible
+    && first.statsRatio === second.statsRatio
+    && first.shuffleOptions === second.shuffleOptions
+    && equalOrderedStrings(first.optionLabels, second.optionLabels)
+    && equalKeyBindings(first.keyBindings, second.keyBindings)
 }
 
 export const usePreferencesStore = defineStore('preferences', () => {
