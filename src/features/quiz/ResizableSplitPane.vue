@@ -10,7 +10,7 @@ export function splitGridTemplate(value: number) {
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 
 const props = defineProps<{ ratio: number; visible: boolean }>()
@@ -21,6 +21,9 @@ const emit = defineEmits<{
 
 const container = ref<HTMLElement | null>(null)
 const narrow = ref(false)
+const overlay = ref<HTMLElement | null>(null)
+const overlayOpen = computed(() => props.visible && narrow.value)
+let lastFocused: HTMLElement | null = null
 const dragging = ref(false)
 const safeRatio = computed(() => clampStatsRatio(props.ratio))
 const gridStyle = computed(() => ({
@@ -64,6 +67,45 @@ function handleSeparatorKey(event: KeyboardEvent) {
 function resetRatio() {
   emit('update:ratio', 0.22)
 }
+
+function trapFocus(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('update:visible', false)
+    return
+  }
+  if (event.key !== 'Tab' || !overlay.value) return
+  const focusable = overlay.value.querySelectorAll<HTMLElement>(
+    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+  )
+  if (!focusable.length) return
+  const first = focusable[0]!
+  const last = focusable[focusable.length - 1]!
+  if (event.shiftKey) {
+    if (document.activeElement === first) { event.preventDefault(); last.focus() }
+  } else {
+    if (document.activeElement === last) { event.preventDefault(); first.focus() }
+  }
+}
+
+function closeOverlay() {
+  emit('update:visible', false)
+}
+
+watch(overlayOpen, async (open) => {
+  if (open) {
+    lastFocused = document.activeElement as HTMLElement | null
+    await nextTick()
+    const focusable = overlay.value?.querySelector<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+    )
+    if (focusable) focusable.focus()
+    else overlay.value?.focus()
+  } else if (lastFocused) {
+    lastFocused.focus()
+    lastFocused = null
+  }
+})
 
 function syncNarrow(event: MediaQueryList | MediaQueryListEvent) {
   narrow.value = event.matches
@@ -114,11 +156,21 @@ onBeforeUnmount(() => mediaQuery?.removeEventListener('change', syncNarrow))
     </aside>
 
     <Teleport to="body">
-      <div v-if="visible && narrow" class="stats-overlay-backdrop" @click.self="emit('update:visible', false)">
-        <aside class="stats-overlay" aria-label="学习脉搏">
+      <div
+        v-if="overlayOpen"
+        ref="overlay"
+        class="stats-overlay-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="学习脉搏"
+        tabindex="-1"
+        @keydown="trapFocus"
+        @click.self="closeOverlay"
+      >
+        <aside class="stats-overlay">
           <header>
             <strong>学习脉搏</strong>
-            <button class="icon-button" type="button" title="关闭统计" @click="emit('update:visible', false)">
+            <button class="icon-button" type="button" title="关闭统计" @click="closeOverlay">
               <X :size="17" aria-hidden="true" />
             </button>
           </header>

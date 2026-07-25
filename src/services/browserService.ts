@@ -253,8 +253,9 @@ export const browserService = {
     saveState()
   },
 
-  async finishSession(sessionId: string): Promise<SessionReport> {
-    const [profileId, session] = findActiveSession(sessionId)
+  async finishSession(sessionId: string, profileId: string): Promise<SessionReport> {
+    const [ownerProfileId, session] = findActiveSession(sessionId)
+    if (profileId !== ownerProfileId) throw new Error('场次不属于当前学习档案')
     const sessionAttempts = Object.values(state.attempts).filter((attempt) => attempt.input.sessionId === sessionId)
     const correct = sessionAttempts.filter((attempt) => attempt.result.isCorrect === true).length
     const wrong = sessionAttempts.filter((attempt) => attempt.result.isCorrect === false).length
@@ -268,13 +269,14 @@ export const browserService = {
       accuracy: graded ? Math.round((correct / graded) * 100) : 0,
       elapsedMs: sessionAttempts.reduce((sum, attempt) => sum + Math.max(0, attempt.input.elapsedMs), 0),
     }
-    delete state.activeSessions[profileId]
+    delete state.activeSessions[ownerProfileId]
     saveState()
     return report
   },
 
   async submitAttempt(input: SubmitAttemptInput): Promise<AttemptResult> {
-    const [, session] = findActiveSession(input.sessionId)
+    const [ownerProfileId, session] = findActiveSession(input.sessionId)
+    if (input.profileId !== ownerProfileId) throw new Error('场次不属于当前学习档案')
     if (!session.questions.some(({ questionId }) => questionId === input.questionId)) {
       throw new Error('题目不属于当前刷题场次')
     }
@@ -313,6 +315,8 @@ export const browserService = {
   async overrideAttempt(input: OverrideAttemptInput): Promise<AttemptResult> {
     const attempt = state.attempts[input.attemptId]
     if (!attempt) throw new Error('找不到需要改判的作答记录')
+    const [ownerProfileId] = findActiveSession(attempt.input.sessionId)
+    if (attempt.input.profileId !== ownerProfileId) throw new Error('场次不属于当前学习档案')
     const key = progressKey(attempt.input.profileId, attempt.input.questionId)
     const progress = { ...(state.progress[key] ?? emptyProgress()) }
     progress.lastReviewedAt = new Date().toISOString()

@@ -284,7 +284,7 @@ export const useQuizStore = defineStore('quiz', () => {
     submitting.value = true
     error.value = ''
     try {
-      sessionReport.value = await appService.finishSession(sessionId.value)
+      sessionReport.value = await appService.finishSession(sessionId.value, workspace.activeProfileId)
       workspace.setActiveSession(null)
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause)

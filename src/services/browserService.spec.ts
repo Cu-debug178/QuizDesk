@@ -113,4 +113,73 @@ describe('browser service parity', () => {
 
     expect(progress.lastReviewedAt).toBeNull()
   })
+
+  it('submitAttempt rejects a mismatched profile id', async () => {
+    const service = await freshService()
+    const bootstrap = await service.bootstrap()
+    const question = bootstrap.questions.find(({ options }) => options.length >= 4)!
+    const session = await service.startSession({
+      profileId: bootstrap.activeProfileId,
+      bankId: question.bankId,
+      mode: 'quiz',
+      replaceActive: false,
+      questions: [{ questionId: question.id, optionOrder: question.options.map(({ key }) => key) }],
+    })
+
+    await expect(service.submitAttempt({
+      sessionId: session.id,
+      profileId: 'wrong-profile',
+      questionId: question.id,
+      userAnswer: 'A',
+      elapsedMs: 0,
+    })).rejects.toThrow('场次不属于当前学习档案')
+  })
+
+  it('finishSession rejects a mismatched profile id', async () => {
+    const service = await freshService()
+    const bootstrap = await service.bootstrap()
+    const question = bootstrap.questions.find(({ options }) => options.length >= 4)!
+    const session = await service.startSession({
+      profileId: bootstrap.activeProfileId,
+      bankId: question.bankId,
+      mode: 'quiz',
+      replaceActive: false,
+      questions: [{ questionId: question.id, optionOrder: question.options.map(({ key }) => key) }],
+    })
+
+    await expect(service.finishSession(session.id, 'wrong-profile')).rejects.toThrow('场次不属于当前学习档案')
+  })
+
+  it('overrideAttempt rejects when the attempt profile does not own the session', async () => {
+    const service = await freshService()
+    const bootstrap = await service.bootstrap()
+    const question = bootstrap.questions.find(({ options }) => options.length >= 4)!
+    const session = await service.startSession({
+      profileId: bootstrap.activeProfileId,
+      bankId: question.bankId,
+      mode: 'quiz',
+      replaceActive: false,
+      questions: [{ questionId: question.id, optionOrder: question.options.map(({ key }) => key) }],
+    })
+    const result = await service.submitAttempt({
+      sessionId: session.id,
+      profileId: bootstrap.activeProfileId,
+      questionId: question.id,
+      userAnswer: 'A',
+      elapsedMs: 0,
+    })
+
+    // Tamper with the stored attempt so its profileId no longer matches the session owner
+    const stored = JSON.parse(localStorage.getItem('quizdesk-browser-preview-v2')!)
+    const attemptEntry = Object.entries(stored.attempts as Record<string, unknown>).find(
+      ([, a]: [string, unknown]) => (a as { result: { attemptId: string } }).result.attemptId === result.attemptId,
+    )!
+    ;(attemptEntry[1] as { input: { profileId: string } }).input.profileId = 'wrong-profile'
+    localStorage.setItem('quizdesk-browser-preview-v2', JSON.stringify(stored))
+
+    const fresh = await freshService()
+    await expect(fresh.overrideAttempt({ attemptId: result.attemptId, isCorrect: true })).rejects.toThrow(
+      '场次不属于当前学习档案',
+    )
+  })
 })

@@ -40,11 +40,11 @@ export const appService = {
     if (isTauri()) await invoke<void>('set_session_position', { input })
     else await browserService.setSessionPosition(input)
   },
-  async finishSession(sessionId: string) {
-    const input = { sessionId }
+  async finishSession(sessionId: string, profileId: string) {
+    const input = { sessionId, profileId }
     const value = isTauri()
       ? await invoke('finish_session', { input })
-      : await browserService.finishSession(sessionId)
+      : await browserService.finishSession(sessionId, profileId)
     return sessionReportSchema.parse(value)
   },
   async submitAttempt(input: SubmitAttemptInput) {
