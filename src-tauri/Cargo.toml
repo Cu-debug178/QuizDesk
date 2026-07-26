@@ -21,10 +21,27 @@ tauri-build = { version = "2.6.3", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.11.3", features = [] }
+tauri = { version = "2.11.3", features = ["unstable"] }
 tauri-plugin-log = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json"] }
+url = "2"
+scraper = "0.23"
+secrecy = { version = "0.10", features = ["serde"] }
+tokio = { version = "1", features = ["time"] }
+# fanyalogin 表单加密：aes 0.8 / cbc 0.1 是同一代 cipher 0.4 API，
+# 且 MSRV 与本项目的 rust-version = 1.77.2 兼容（aes 0.9 / cbc 0.2 需要更高 MSRV）。
+aes = "0.8"
+cbc = "0.1"
+base64 = "0.22"
+
+[features]
+test-utils = []
+
+[dev-dependencies]
+wiremock = "0.6"

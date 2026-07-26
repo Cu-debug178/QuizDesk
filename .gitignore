@@ -17,6 +17,8 @@ test-results/
 playwright-report/
 src-tauri/target/
 .quizdesk-data/
+.superpowers/
+.superpowers-server-*.log
 
 # Editor directories and files
 .vscode/*
