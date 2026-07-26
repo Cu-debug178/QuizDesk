@@ -333,3 +333,33 @@ pub struct QuickLoginInput {
     pub phone: String,
     pub password: secrecy::SecretString,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCourseDto {
+    pub id: String,
+    pub name: String,
+    pub class_name: Option<String>,
+    pub school_name: Option<String>,
+    pub source_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSourceDto {
+    pub id: String,
+    pub provider: String,
+    pub course_id: String,
+    pub remote_kind: String,
+    pub title: String,
+    pub question_count: Option<i64>,
+    pub remote_url_redacted: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverSelfTestsInput {
+    pub course_id: String,
+    pub class_id: String,
+    pub cpi: String,
+}

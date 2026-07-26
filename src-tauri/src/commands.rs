@@ -144,3 +144,52 @@ pub fn quick_chaoxing_login(
 ) -> Result<PlatformAccountStatusDto, String> {
     state.auth_manager.quick_login(&input.phone, input.password)
 }
+
+#[tauri::command]
+pub fn discover_chaoxing_account(
+    state: State<'_, AppState>,
+) -> Result<PlatformAccountStatusDto, String> {
+    state.auth_manager.discover_account_info()
+}
+
+#[tauri::command]
+pub fn discover_chaoxing_courses(
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteCourseDto>, String> {
+    let courses = state.auth_manager.discover_courses()?;
+    Ok(courses
+        .into_iter()
+        .map(|c| RemoteCourseDto {
+            id: c.id,
+            name: c.name,
+            class_name: c.class_name,
+            school_name: c.school_name,
+            source_count: c.source_count,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn discover_chaoxing_self_tests(
+    input: DiscoverSelfTestsInput,
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteSourceDto>, String> {
+    let sources = state
+        .auth_manager
+        .discover_self_tests(&input.course_id, &input.class_id, &input.cpi)?;
+    Ok(sources
+        .into_iter()
+        .map(|s| RemoteSourceDto {
+            id: s.id,
+            provider: "chaoxing".into(),
+            course_id: s.course_id,
+            remote_kind: serde_json::to_string(&s.remote_kind)
+                .unwrap_or_else(|_| "\"self_test\"".into())
+                .trim_matches('"')
+                .to_owned(),
+            title: s.title,
+            question_count: s.question_count,
+            remote_url_redacted: s.remote_url_redacted,
+        })
+        .collect())
+}

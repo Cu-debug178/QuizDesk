@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use crate::models::PlatformAccountStatusDto;
 use crate::platforms::chaoxing::client::ChaoxingClient;
-use crate::platforms::{AccountIdentity, PlatformError, Provider};
+use crate::platforms::{AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSource};
 
 const CHAOXING_LOGIN_URL: &str = "https://passport2.chaoxing.com/login";
 const CHAOXING_DOMAINS: &[&str] = &[
@@ -177,6 +177,56 @@ impl AuthManager {
             Err(PlatformError::InteractiveLoginRequired) => {
                 Err("interactive_login_required".into())
             }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    pub fn discover_account_info(&self) -> Result<PlatformAccountStatusDto, String> {
+        let mut state = self.state.lock().map_err(|_| "auth state poisoned".to_owned())?;
+        let result =
+            tauri::async_runtime::block_on(state.client.discover_account_info());
+        match result {
+            Ok(account) => {
+                state.account = Some(account.clone());
+                Ok(PlatformAccountStatusDto {
+                    id: "chaoxing-account".into(),
+                    provider: "chaoxing".into(),
+                    display_name: account.display_name.clone(),
+                    username_hint: account.username_hint.clone(),
+                    status: "connected".into(),
+                    last_authenticated_at: Some(chrono::Utc::now().to_rfc3339()),
+                })
+            }
+            Err(PlatformError::SessionExpired) => {
+                state.account = None;
+                Err("session_expired".into())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    pub fn discover_courses(&self) -> Result<Vec<RemoteCourse>, String> {
+        let state = self.state.lock().map_err(|_| "auth state poisoned".to_owned())?;
+        let result = tauri::async_runtime::block_on(state.client.discover_courses());
+        match result {
+            Ok(courses) => Ok(courses),
+            Err(PlatformError::SessionExpired) => Err("session_expired".into()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    pub fn discover_self_tests(
+        &self,
+        course_id: &str,
+        class_id: &str,
+        cpi: &str,
+    ) -> Result<Vec<RemoteSource>, String> {
+        let state = self.state.lock().map_err(|_| "auth state poisoned".to_owned())?;
+        let result =
+            tauri::async_runtime::block_on(state.client.discover_self_tests(course_id, class_id, cpi));
+        match result {
+            Ok(sources) => Ok(sources),
+            Err(PlatformError::SessionExpired) => Err("session_expired".into()),
             Err(err) => Err(err.to_string()),
         }
     }

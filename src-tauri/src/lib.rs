@@ -52,6 +52,9 @@ pub fn run() {
             commands::get_platform_account_status,
             commands::disconnect_platform_account,
             commands::quick_chaoxing_login,
+            commands::discover_chaoxing_account,
+            commands::discover_chaoxing_courses,
+            commands::discover_chaoxing_self_tests,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
