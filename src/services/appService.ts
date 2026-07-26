@@ -1,16 +1,23 @@
 import { invoke } from '@tauri-apps/api/core'
 import { z } from 'zod'
 import {
-  attemptResultSchema, bootstrapSchema, importJobDtoSchema, profilePreferencesSchema, profileSchema, progressSchema,
+  attemptResultSchema, bootstrapSchema, importJobDtoSchema, platformAccountStatusSchema,
+  profilePreferencesSchema, profileSchema, progressSchema, remoteCourseSchema, remoteSourceSchema,
   sessionReportSchema, sessionSchema,
 } from '../types/app'
 import type {
-  CreateImportJobInput, ImportJobDto, ProgressStatus, SavePreferencesInput, StartSessionInput, SubmitAttemptInput,
+  CreateImportJobInput, ProgressStatus, SavePreferencesInput, StartSessionInput, SubmitAttemptInput,
   UpdateCandidateDecisionsInput,
 } from '../types/app'
 import { browserService } from './browserService'
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
+
+export interface DiscoverSourcesInput {
+  courseId: string
+  classId: string
+  cpi: string
+}
 
 export const appService = {
   async bootstrap() {
@@ -92,5 +99,60 @@ export const appService = {
   async cancelImportJob(jobId: string) {
     const value = isTauri() ? await invoke('cancel_import_job', { jobId }) : await browserService.cancelImportJob(jobId)
     return importJobDtoSchema.parse(value)
+  },
+
+  // ── Chaoxing platform ──
+
+  async getPlatformAccountStatus() {
+    const value = isTauri()
+      ? await invoke('get_platform_account_status')
+      : await browserService.getPlatformAccountStatus()
+    return platformAccountStatusSchema.parse(value)
+  },
+  async openChaoxingLogin() {
+    if (isTauri()) await invoke<void>('open_chaoxing_login')
+    else await browserService.openChaoxingLogin()
+  },
+  async completeChaoxingLogin() {
+    const value = isTauri()
+      ? await invoke('complete_chaoxing_login')
+      : await browserService.completeChaoxingLogin()
+    return platformAccountStatusSchema.parse(value)
+  },
+  async quickChaoxingLogin(phone: string, password: string) {
+    const value = isTauri()
+      ? await invoke('quick_chaoxing_login', { input: { phone, password } })
+      : await browserService.quickChaoxingLogin(phone, password)
+    return platformAccountStatusSchema.parse(value)
+  },
+  async discoverChaoxingAccount() {
+    const value = isTauri()
+      ? await invoke('discover_chaoxing_account')
+      : await browserService.discoverChaoxingAccount()
+    return platformAccountStatusSchema.parse(value)
+  },
+  async disconnectPlatformAccount() {
+    const value = isTauri()
+      ? await invoke('disconnect_platform_account')
+      : await browserService.disconnectPlatformAccount()
+    return platformAccountStatusSchema.parse(value)
+  },
+  async discoverChaoxingCourses() {
+    const value = isTauri()
+      ? await invoke('discover_chaoxing_courses')
+      : await browserService.discoverChaoxingCourses()
+    return z.array(remoteCourseSchema).parse(value)
+  },
+  async discoverChaoxingSelfTests(input: DiscoverSourcesInput) {
+    const value = isTauri()
+      ? await invoke('discover_chaoxing_self_tests', { input })
+      : await browserService.discoverChaoxingSelfTests(input)
+    return z.array(remoteSourceSchema).parse(value)
+  },
+  async discoverChaoxingAssignments(input: DiscoverSourcesInput) {
+    const value = isTauri()
+      ? await invoke('discover_chaoxing_assignments', { input })
+      : await browserService.discoverChaoxingAssignments(input)
+    return z.array(remoteSourceSchema).parse(value)
   },
 }

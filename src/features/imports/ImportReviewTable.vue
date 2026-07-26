@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { AlertTriangle, Check, X, ChevronDown, ChevronRight } from 'lucide-vue-next'
 import type { ImportCandidateDto } from '../../types/app'
 
@@ -24,12 +24,6 @@ function toggleExpand(candidateId: string) {
   } else {
     expanded.value.add(candidateId)
   }
-}
-
-function decisionLabel(decision: string) {
-  if (decision === 'accepted') return '已接受'
-  if (decision === 'rejected') return '已拒绝'
-  return '待处理'
 }
 
 function decisionClass(decision: string) {
@@ -157,10 +151,6 @@ function typeLabel(questionType: string) {
     暂无候选题
   </div>
 </template>
-
-<script lang="ts">
-import { ref } from 'vue'
-</script>
 
 <style scoped>
 .review-toolbar {

@@ -144,8 +144,20 @@ export const platformAccountSchema = z.object({
   lastAuthenticatedAt: z.string().nullable(),
 })
 
+export const platformAccountStatusSchema = z.object({
+  id: z.string(),
+  provider: z.string(),
+  displayName: z.string(),
+  usernameHint: z.string().nullable(),
+  status: z.string(),
+  lastAuthenticatedAt: z.string().nullable(),
+})
+
 export const remoteCourseSchema = z.object({
   id: z.string(),
+  courseId: z.string(),
+  classId: z.string(),
+  cpi: z.string(),
   name: z.string(),
   className: z.string().nullable(),
   schoolName: z.string().nullable(),
@@ -320,6 +332,7 @@ export type AnswerConfidence = z.infer<typeof answerConfidenceSchema>
 export type ImportStage = z.infer<typeof importStageSchema>
 export type CandidateDecision = z.infer<typeof candidateDecisionSchema>
 export type PlatformAccount = z.infer<typeof platformAccountSchema>
+export type PlatformAccountStatus = z.infer<typeof platformAccountStatusSchema>
 export type RemoteCourse = z.infer<typeof remoteCourseSchema>
 export type RemoteSource = z.infer<typeof remoteSourceSchema>
 export type RemoteQuestion = z.infer<typeof remoteQuestionSchema>

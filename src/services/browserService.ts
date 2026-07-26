@@ -2,10 +2,11 @@ import legacySeed from '../../src-tauri/resources/legacy-question-bank.json'
 import { activeSessionSchema, profilePreferencesSchema } from '../types/app'
 import type {
   ActiveSession, AttemptResult, Bootstrap, CreateImportJobInput, ImportCandidateDto, ImportJobDto,
-  OverrideAttemptInput, Profile, ProfilePreferences,
-  Progress, ProgressStatus, Question, SavePreferencesInput, Session, SessionReport,
+  OverrideAttemptInput, PlatformAccountStatus, Profile, ProfilePreferences,
+  Progress, ProgressStatus, Question, RemoteCourse, RemoteSource, SavePreferencesInput, Session, SessionReport,
   SetSessionPositionInput, StartSessionInput, SubmitAttemptInput, UpdateCandidateDecisionsInput,
 } from '../types/app'
+import type { DiscoverSourcesInput } from './appService'
 import { validateOptionOrder } from '../features/quiz/optionPresentation'
 import { checkAnswer } from '../utils/grading'
 
@@ -88,6 +89,16 @@ function loadState(): BrowserState {
 
 let state = loadState()
 const sourceById = new Map(legacySeed.sources.map((source) => [source.id, source]))
+
+const connectedStatus = (displayName: string, hint: string | null = null): PlatformAccountStatus => ({
+  id: 'chaoxing-account', provider: 'chaoxing', displayName, usernameHint: hint,
+  status: 'connected', lastAuthenticatedAt: new Date().toISOString(),
+})
+const disconnectedStatus = (): PlatformAccountStatus => ({
+  id: 'chaoxing-account', provider: 'chaoxing', displayName: '', usernameHint: null,
+  status: 'disconnected', lastAuthenticatedAt: null,
+})
+const browserPlatform: { status: PlatformAccountStatus } = { status: disconnectedStatus() }
 
 function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
@@ -403,5 +414,68 @@ export const browserService = {
   async cancelImportJob(_jobId: string): Promise<ImportJobDto> {
     const job = await this.createImportJob({} as CreateImportJobInput)
     return { ...job, stage: 'cancelled', status: 'idle', cancelRequested: true }
+  },
+
+  // ── Chaoxing platform mock methods ──
+
+  async getPlatformAccountStatus(): Promise<PlatformAccountStatus> {
+    return browserPlatform.status
+  },
+
+  async openChaoxingLogin(): Promise<void> {
+    // 浏览器预览没有 WebView 窗口。以前这里静默 resolve，点按钮什么都不发生，
+    // 很容易被误认为是桌面端的登录窗口打不开，所以改成显式报错。
+    throw new Error('浏览器预览模式没有登录窗口，请在 npm run tauri -- dev 的桌面窗口里登录（此处可用下方手机号快捷登录走演示数据）')
+  },
+
+  async completeChaoxingLogin(): Promise<PlatformAccountStatus> {
+    browserPlatform.status = connectedStatus('学习通用户')
+    return browserPlatform.status
+  },
+
+  async quickChaoxingLogin(phone: string, _password: string): Promise<PlatformAccountStatus> {
+    browserPlatform.status = connectedStatus(`学习通用户 ${phone.slice(-4)}`, phone.slice(-4))
+    return browserPlatform.status
+  },
+
+  async discoverChaoxingAccount(): Promise<PlatformAccountStatus> {
+    return browserPlatform.status
+  },
+
+  async disconnectPlatformAccount(): Promise<PlatformAccountStatus> {
+    browserPlatform.status = disconnectedStatus()
+    return browserPlatform.status
+  },
+
+  async discoverChaoxingCourses(): Promise<RemoteCourse[]> {
+    return [
+      {
+        id: '100-1', courseId: '100', classId: '1', cpi: 'demo-cpi',
+        name: 'Java 程序设计', className: '1班', schoolName: '示例大学', sourceCount: 2,
+      },
+      {
+        id: '200-2', courseId: '200', classId: '2', cpi: 'demo-cpi',
+        name: '数据结构', className: '2班', schoolName: '示例大学', sourceCount: 1,
+      },
+    ]
+  },
+
+  async discoverChaoxingSelfTests(input: DiscoverSourcesInput): Promise<RemoteSource[]> {
+    return [
+      {
+        id: `chaoxing-self-test-demo-${input.courseId}`, provider: 'chaoxing', courseId: input.courseId,
+        remoteKind: 'self_test', title: '第一章 自测', questionCount: 10, remoteUrlRedacted: 'https://mooc1.chaoxing.com/...',
+      },
+    ]
+  },
+
+  async discoverChaoxingAssignments(input: DiscoverSourcesInput): Promise<RemoteSource[]> {
+    return [
+      {
+        id: `chaoxing-assignment-demo-${input.courseId}`, provider: 'chaoxing', courseId: input.courseId,
+        remoteKind: 'completed_assignment', title: '第一章 作业（已批阅）', questionCount: 8,
+        remoteUrlRedacted: 'https://mooc1.chaoxing.com/...',
+      },
+    ]
   },
 }

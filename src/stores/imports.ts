@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
-import type { CreateImportJobInput, ImportCandidateDto, ImportJobDto, UpdateCandidateDecisionsInput } from '../types/app'
+import type { CreateImportJobInput, ImportJobDto, UpdateCandidateDecisionsInput } from '../types/app'
 import { useWorkspaceStore } from './workspace'
 
 export const useImportsStore = defineStore('imports', () => {

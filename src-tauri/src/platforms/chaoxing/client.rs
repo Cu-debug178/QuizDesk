@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+use base64::Engine as _;
 use reqwest::{
     header::{HeaderMap, RETRY_AFTER},
     Client, StatusCode, Url,
@@ -25,6 +27,66 @@ const MIN_INTERVAL: Duration = Duration::from_millis(600);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const BASE_BACKOFF: Duration = Duration::from_millis(800);
 const CHAOXING_FANYA_LOGIN: &str = "https://passport2.chaoxing.com/fanyalogin";
+const CHAOXING_LOGIN_REFER: &str = "https://i.chaoxing.com";
+
+/// passport2 的 `fanyalogin` 在 `t=true` 时要求 `uname` / `password` 先做
+/// AES-128-CBC(PKCS7) 加密再 Base64；key 与 iv 使用同一个常量字符串。
+/// 该常量来自登录页自身的前端脚本，不是本项目的密钥，也不提供任何保密性，
+/// 只是接口的编码约定。
+const CHAOXING_AES_KEY: &[u8; 16] = b"u2oh6Vu^HWe4_AES";
+
+type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
+
+fn encrypt_login_field(plain: &str) -> String {
+    let data = plain.as_bytes();
+    let mut buffer = vec![0u8; data.len() + 16];
+    buffer[..data.len()].copy_from_slice(data);
+    let cipher = Aes128CbcEnc::new(CHAOXING_AES_KEY.into(), CHAOXING_AES_KEY.into());
+    let encrypted = cipher
+        .encrypt_padded_mut::<Pkcs7>(&mut buffer, data.len())
+        .expect("AES buffer is always large enough for one padding block");
+    base64::engine::general_purpose::STANDARD.encode(encrypted)
+}
+
+/// 只保留手机号后四位，避免完整号码进入日志或界面。
+fn mask_phone(phone: &str) -> String {
+    let digits: Vec<char> = phone.chars().collect();
+    if digits.len() <= 4 {
+        return "*".repeat(digits.len());
+    }
+    let tail: String = digits[digits.len() - 4..].iter().collect();
+    format!("****{tail}")
+}
+
+fn phone_tail(phone: &str) -> String {
+    let digits: Vec<char> = phone.chars().collect();
+    if digits.len() <= 4 {
+        return phone.to_owned();
+    }
+    digits[digits.len() - 4..].iter().collect()
+}
+
+/// 把 fanyalogin 的失败信息映射到具体的错误类型。
+/// 这里只依据服务端返回的 `msg` / `msg2` 文案判断，不猜测 HTML 结构。
+fn classify_login_failure(message: &str) -> PlatformError {
+    let lower = message.to_lowercase();
+    let contains_any = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+
+    // 频繁/次数限制要排在“密码”之前判断：“密码错误次数过多”两边都能命中。
+    if contains_any(&["频繁", "次数过多", "稍后再试", "已被锁定"]) {
+        return PlatformError::RateLimited(message.to_owned());
+    }
+    if contains_any(&["验证码", "captcha", "扫码", "统一认证", "机构", "二次验证"]) {
+        return PlatformError::InteractiveLoginRequired;
+    }
+    if contains_any(&["密码", "账号", "帐号", "用户名", "不存在"]) {
+        return PlatformError::PermissionDenied;
+    }
+    if message.is_empty() {
+        return PlatformError::Other("登录失败，服务端未返回原因".into());
+    }
+    PlatformError::Other(message.to_owned())
+}
 
 fn sanitize_url_for_log(url: &str) -> String {
     let parsed = Url::parse(url);
@@ -154,9 +216,21 @@ impl ChaoxingClient {
         }
     }
 
-    pub fn set_session_cookies(&mut self, cookies: &[String]) {
-        let joined = cookies.join("; ");
-        *self.session_cookies.lock().unwrap() = Some(joined);
+    /// 用 WebView 抓到的 Cookie 覆盖当前会话。按 cookie 名去重，
+    /// 因为同一个 name 可能在多个 chaoxing 子域上各出现一次。
+    pub fn set_session_cookies(&self, cookies: &[String]) {
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut unique: Vec<&str> = Vec::new();
+        for cookie in cookies {
+            let name = cookie.split('=').next().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            if seen.insert(name) {
+                unique.push(cookie.as_str());
+            }
+        }
+        *self.session_cookies.lock().unwrap() = Some(unique.join("; "));
     }
 
     fn apply_cookie_header(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -168,15 +242,25 @@ impl ChaoxingClient {
         }
     }
 
+    /// 锁绝对不能跨越 `.await`：`MutexGuard` 不是 `Send`，一旦跨过去，
+    /// 调用链上的 async command 就不再满足 tauri 要求的 `Future: Send`。
+    /// 所以在锁里只算出该等多久、顺手把下一个可发送时刻登记好，放锁之后再睡。
+    /// 登记的是"睡醒之后"的时刻，并发调用者因此各自排到自己的时间片，
+    /// 而不是读到同一个旧时间戳后一起放行。
     async fn throttle(&self) {
-        let mut last = self.last_request.lock().unwrap();
-        if let Some(prev) = *last {
-            let elapsed = prev.elapsed();
-            if elapsed < self.min_interval {
-                tokio::time::sleep(self.min_interval - elapsed).await;
-            }
+        let wait = {
+            let mut last = self.last_request.lock().unwrap();
+            let now = Instant::now();
+            let wait = last
+                .and_then(|prev| self.min_interval.checked_sub(now.duration_since(prev)))
+                .filter(|remaining| !remaining.is_zero());
+            *last = Some(now + wait.unwrap_or_default());
+            wait
+        };
+
+        if let Some(wait) = wait {
+            tokio::time::sleep(wait).await;
         }
-        *last = Some(Instant::now());
     }
 
     pub async fn get_text(&self, url: &str) -> Result<String, PlatformError> {
@@ -231,8 +315,7 @@ impl ChaoxingClient {
         self.throttle().await;
 
         let response = self
-            .http
-            .get(url)
+            .apply_cookie_header(self.http.get(url))
             .send()
             .await
             .map_err(|error| PlatformError::Network(error.to_string()))?;
@@ -332,13 +415,18 @@ impl ChaoxingClient {
                     .unwrap_or_else(|| format!("课程 {}", course_id));
                 let class_name = ch.class_name;
                 let school_name = ch.school_name;
+                let class_id = ch.class_id.unwrap_or(0);
+                let cpi = ch.cpi.unwrap_or_default();
                 let source_count = ch
                     .content
                     .as_ref()
                     .and_then(|c| c.question_count)
                     .unwrap_or(0);
                 Some(RemoteCourse {
-                    id: format!("{}-{}", course_id, ch.class_id.unwrap_or(0)),
+                    id: format!("{}-{}", course_id, class_id),
+                    course_id: course_id.to_string(),
+                    class_id: class_id.to_string(),
+                    cpi,
                     name,
                     class_name,
                     school_name,
@@ -456,16 +544,28 @@ impl ChaoxingClient {
         phone: &str,
         password: SecretString,
     ) -> Result<AccountIdentity, PlatformError> {
-        log::info!("quick_login: phone={}", phone);
+        log::info!("quick_login: phone={}", mask_phone(phone));
         self.throttle().await;
+
+        // passport2 只接受 t=true 的加密表单；缺少 fid / refer / forbidotherlogin
+        // 等字段时服务端会直接返回 status=false。
+        let encrypted_uname = encrypt_login_field(phone);
+        let encrypted_password = encrypt_login_field(password.expose_secret());
 
         let response = self
             .http
             .post(url)
             .form(&[
-                ("uname", phone),
-                ("password", password.expose_secret()),
-                ("fanya", "fanya"),
+                ("fid", "-1"),
+                ("uname", encrypted_uname.as_str()),
+                ("password", encrypted_password.as_str()),
+                ("refer", CHAOXING_LOGIN_REFER),
+                ("t", "true"),
+                ("forbidotherlogin", "0"),
+                ("validate", ""),
+                ("doubleFactorLogin", "0"),
+                ("independentId", "0"),
+                ("independentNameId", "0"),
             ])
             .send()
             .await
@@ -484,47 +584,39 @@ impl ChaoxingClient {
             return Err(classify_status(url, status, &body));
         }
 
-        let lower = body.to_lowercase();
-        if lower.contains("验证码") || lower.contains("captcha") || lower.contains("verification")
-        {
-            return Err(PlatformError::InteractiveLoginRequired);
-        }
-        if lower.contains("sso") || lower.contains("统一认证") {
-            return Err(PlatformError::InteractiveLoginRequired);
-        }
-        if lower.contains("密码错误")
-            || lower.contains("账号不存在")
-            || lower.contains("账号或密码")
-        {
-            return Err(PlatformError::PermissionDenied);
-        }
-        if !lower.contains("success")
-            && !lower.contains("true")
-            && !lower.contains("登录成功")
-            && !lower.contains("passport")
-        {
-            return Err(PlatformError::StructureChanged(
-                "登录响应格式未知，请使用官方登录窗口".into(),
-            ));
-        }
+        // 成功与失败都是 JSON：{"status":true,"url":"..."} /
+        // {"status":false,"msg2":"用户名或密码错误"}。非 JSON 说明接口已变化。
+        let payload: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+            PlatformError::StructureChanged(
+                "登录接口返回了非 JSON 响应，可能需要验证码或接口已变更，请改用登录窗口".into(),
+            )
+        })?;
 
-        let account = AccountIdentity {
-            provider: Provider::Chaoxing,
-            display_name: format!("学习通用户 {}", phone),
-            username_hint: Some(
-                phone
-                    .chars()
-                    .rev()
-                    .take(4)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect(),
-            ),
-            school_name: None,
+        // status 正常是布尔值，个别返回会写成字符串 "true"，两种都接受。
+        let succeeded = match payload.get("status") {
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(serde_json::Value::String(value)) => value.eq_ignore_ascii_case("true"),
+            _ => false,
         };
 
-        Ok(account)
+        if !succeeded {
+            let message = ["msg2", "msg", "message"]
+                .iter()
+                .filter_map(|key| payload.get(*key).and_then(serde_json::Value::as_str))
+                .find(|text| !text.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            return Err(classify_login_failure(&message));
+        }
+
+        // 会话 Cookie 已由 reqwest 的 cookie store 记录，供后续请求复用。
+        Ok(AccountIdentity {
+            provider: Provider::Chaoxing,
+            display_name: format!("学习通用户 {}", mask_phone(phone)),
+            username_hint: Some(phone_tail(phone)),
+            school_name: None,
+        })
     }
 }
 
@@ -585,6 +677,67 @@ mod tests {
     }
 
     #[test]
+    fn encrypt_login_field_roundtrips_with_aes_cbc_pkcs7() {
+        use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut};
+        use base64::Engine as _;
+        type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+
+        let cipher_text = encrypt_login_field("13800138000");
+        let mut raw = base64::engine::general_purpose::STANDARD
+            .decode(&cipher_text)
+            .unwrap();
+        assert_eq!(raw.len() % 16, 0);
+
+        let decryptor = Aes128CbcDec::new(CHAOXING_AES_KEY.into(), CHAOXING_AES_KEY.into());
+        let plain = decryptor.decrypt_padded_mut::<Pkcs7>(&mut raw).unwrap();
+        assert_eq!(std::str::from_utf8(plain).unwrap(), "13800138000");
+    }
+
+    #[test]
+    fn encrypt_login_field_is_deterministic_and_hides_plaintext() {
+        let first = encrypt_login_field("my-password");
+        let second = encrypt_login_field("my-password");
+        assert_eq!(first, second);
+        assert!(!first.contains("my-password"));
+        assert_ne!(first, encrypt_login_field("my-passworD"));
+    }
+
+    #[test]
+    fn mask_phone_keeps_only_last_four_digits() {
+        assert_eq!(mask_phone("13800138000"), "****8000");
+        assert_eq!(mask_phone("1234"), "****");
+        assert_eq!(phone_tail("13800138000"), "8000");
+    }
+
+    #[test]
+    fn classify_login_failure_maps_known_messages() {
+        assert!(matches!(
+            classify_login_failure("请输入验证码"),
+            PlatformError::InteractiveLoginRequired
+        ));
+        assert!(matches!(
+            classify_login_failure("用户名或密码错误"),
+            PlatformError::PermissionDenied
+        ));
+        assert!(matches!(
+            classify_login_failure("操作过于频繁"),
+            PlatformError::RateLimited(_)
+        ));
+        assert!(matches!(
+            classify_login_failure(""),
+            PlatformError::Other(_)
+        ));
+    }
+
+    #[test]
+    fn set_session_cookies_deduplicates_by_name() {
+        let client = ChaoxingClient::new();
+        client.set_session_cookies(&["UID=1".to_owned(), "UID=1".to_owned(), "_d=abc".to_owned()]);
+        let stored = client.session_cookies.lock().unwrap().clone().unwrap();
+        assert_eq!(stored, "UID=1; _d=abc");
+    }
+
+    #[test]
     fn parse_retry_after_parses_seconds() {
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, "120".parse().unwrap());
@@ -600,17 +753,19 @@ mod quick_login_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn quick_login_success() {
+    async fn mock_login_server(body: &str) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/fanyalogin"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string("{\"status\":true,\"msg\":\"登录成功\"}"),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&server)
             .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn quick_login_success() {
+        let server = mock_login_server("{\"url\":\"http://i.chaoxing.com\",\"status\":true}").await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let url = format!("{}/fanyalogin", server.uri());
@@ -620,17 +775,43 @@ mod quick_login_tests {
         assert!(result.is_ok());
         let account = result.unwrap();
         assert_eq!(account.provider, Provider::Chaoxing);
-        assert!(account.display_name.contains("13800138000"));
+        assert_eq!(account.username_hint.as_deref(), Some("8000"));
+        // 完整手机号不应出现在展示名里
+        assert!(!account.display_name.contains("13800138000"));
+        assert!(account.display_name.contains("8000"));
+    }
+
+    #[tokio::test]
+    async fn quick_login_sends_encrypted_credentials() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"status\":true}"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("plain-secret".to_owned());
+        client
+            .quick_login_to(&url, "13800138000", password)
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let body = String::from_utf8(requests[0].body.clone()).unwrap();
+        assert!(body.contains("t=true"));
+        assert!(body.contains("fid=-1"));
+        assert!(body.contains("forbidotherlogin=0"));
+        // 明文既不应出现在 uname 也不应出现在 password 中
+        assert!(!body.contains("13800138000"));
+        assert!(!body.contains("plain-secret"));
     }
 
     #[tokio::test]
     async fn quick_login_detects_captcha() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/fanyalogin"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("需要输入验证码"))
-            .mount(&server)
-            .await;
+        let server =
+            mock_login_server("{\"status\":false,\"msg2\":\"请输入验证码\",\"type\":1}").await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let url = format!("{}/fanyalogin", server.uri());
@@ -645,12 +826,8 @@ mod quick_login_tests {
 
     #[tokio::test]
     async fn quick_login_detects_sso() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/fanyalogin"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("请通过统一认证登录"))
-            .mount(&server)
-            .await;
+        let server =
+            mock_login_server("{\"status\":false,\"msg2\":\"请通过机构统一认证登录\"}").await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let url = format!("{}/fanyalogin", server.uri());
@@ -665,12 +842,7 @@ mod quick_login_tests {
 
     #[tokio::test]
     async fn quick_login_detects_wrong_password() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/fanyalogin"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("密码错误"))
-            .mount(&server)
-            .await;
+        let server = mock_login_server("{\"msg2\":\"用户名或密码错误\",\"status\":false}").await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let url = format!("{}/fanyalogin", server.uri());
@@ -681,13 +853,21 @@ mod quick_login_tests {
     }
 
     #[tokio::test]
+    async fn quick_login_detects_rate_limit_message() {
+        let server =
+            mock_login_server("{\"status\":false,\"msg2\":\"登录过于频繁，请稍后再试\"}").await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(matches!(result, Err(PlatformError::RateLimited(_))));
+    }
+
+    #[tokio::test]
     async fn quick_login_detects_unknown_response() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/fanyalogin"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<html>unknown page</html>"))
-            .mount(&server)
-            .await;
+        let server = mock_login_server("<html>unknown page</html>").await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let url = format!("{}/fanyalogin", server.uri());

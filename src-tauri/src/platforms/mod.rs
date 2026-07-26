@@ -42,6 +42,9 @@ pub struct AccountIdentity {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteCourse {
     pub id: String,
+    pub course_id: String,
+    pub class_id: String,
+    pub cpi: String,
     pub name: String,
     pub class_name: Option<String>,
     pub school_name: Option<String>,

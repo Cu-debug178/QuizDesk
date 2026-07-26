@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ArrowLeft, Download, Play, RefreshCw, X } from 'lucide-vue-next'
+import { ArrowLeft, Download, Play, Plus, RefreshCw, X } from 'lucide-vue-next'
 import { useImportsStore } from '../stores/imports'
 import { useWorkspaceStore } from '../stores/workspace'
 import ImportJobList from '../features/imports/ImportJobList.vue'
 import ImportReviewTable from '../features/imports/ImportReviewTable.vue'
+import ImportWizard from '../features/imports/ImportWizard.vue'
 
-const router = useRouter()
 const workspace = useWorkspaceStore()
 const imports = useImportsStore()
 
-const view = ref<'list' | 'review'>('list')
+const view = ref<'list' | 'wizard' | 'review'>('list')
 const selectedJobId = ref<string | null>(null)
-const selectedBankId = ref('')
 const committing = ref(false)
 
-const availableBanks = computed(() => {
-  return workspace.banks.filter((b) => {
-    const subject = workspace.subjectById.get(b.subjectId)
-    return subject !== undefined
-  })
+const currentBankLabel = computed(() => {
+  const bankId = imports.currentJob?.bankId
+  if (!bankId) return ''
+  const bank = workspace.bankById.get(bankId)
+  if (!bank) return bankId
+  const subject = workspace.subjectById.get(bank.subjectId)
+  return subject ? `${subject.name} / ${bank.name}` : bank.name
 })
 
 onMounted(async () => {
@@ -30,6 +30,13 @@ onMounted(async () => {
 async function selectJob(jobId: string) {
   selectedJobId.value = jobId
   await imports.loadJob(jobId)
+  view.value = 'review'
+}
+
+async function onJobCreated(jobId: string) {
+  selectedJobId.value = jobId
+  await imports.loadJob(jobId)
+  await imports.runPipeline(jobId)
   view.value = 'review'
 }
 
@@ -86,10 +93,10 @@ function canCommit() {
 <template>
   <div class="import-view">
     <header class="view-header">
-      <button v-if="view === 'review'" type="button" class="icon-button" @click="backToList" aria-label="返回任务列表">
+      <button v-if="view !== 'list'" type="button" class="icon-button" @click="backToList" aria-label="返回任务列表">
         <ArrowLeft :size="18" aria-hidden="true" />
       </button>
-      <h1>{{ view === 'list' ? '平台导入' : '导入预览' }}</h1>
+      <h1>{{ view === 'list' ? '平台导入' : view === 'wizard' ? '新建导入' : '导入预览' }}</h1>
     </header>
 
     <div v-if="imports.error" class="error-banner" role="alert">
@@ -103,6 +110,10 @@ function canCommit() {
     <div v-if="view === 'list'">
       <div class="import-intro">
         <p>从学习平台导入题目到本地题库。支持学习通自测、作业和考试。</p>
+        <button type="button" class="primary-action" @click="view = 'wizard'">
+          <Plus :size="16" aria-hidden="true" />
+          新建导入
+        </button>
       </div>
 
       <ImportJobList
@@ -112,8 +123,11 @@ function canCommit() {
       />
     </div>
 
+    <!-- Wizard view -->
+    <ImportWizard v-else-if="view === 'wizard'" @created="onJobCreated" />
+
     <!-- Review view -->
-    <div v-else-if="imports.currentJob">
+    <div v-else-if="view === 'review' && imports.currentJob">
       <div class="review-info">
         <div class="job-meta">
           <span>来源: {{ imports.currentJob.provider ?? '学习通' }}</span>
@@ -150,20 +164,12 @@ function canCommit() {
           </button>
 
           <div class="commit-right">
-            <label class="bank-select">
-              <span class="sr-only">目标题库</span>
-              <select v-model="selectedBankId">
-                <option value="" disabled>选择目标题库</option>
-                <option v-for="bank in availableBanks" :key="bank.id" :value="bank.id">
-                  {{ workspace.subjectById.get(bank.subjectId)?.name ?? '' }} / {{ bank.name }}
-                </option>
-              </select>
-            </label>
+            <span class="bank-label">目标题库：{{ currentBankLabel || '未指定' }}</span>
 
             <button
               type="button"
               class="primary-action"
-              :disabled="!canCommit() || committing || !selectedBankId"
+              :disabled="!canCommit() || committing"
               @click="commit"
             >
               <Download v-if="!committing" :size="16" aria-hidden="true" />
@@ -211,6 +217,10 @@ function canCommit() {
 }
 
 .import-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 20px;
   font-size: 14px;
   color: #6b7280;
@@ -218,6 +228,11 @@ function canCommit() {
 
 .import-intro p {
   margin: 0;
+}
+
+.bank-label {
+  font-size: 13px;
+  color: #6b7280;
 }
 
 .review-info {

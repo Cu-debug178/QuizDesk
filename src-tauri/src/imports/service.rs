@@ -3,8 +3,11 @@ use std::path::Path;
 use crate::db::{AppError, Database};
 use crate::models::*;
 use crate::platforms::chaoxing::auth::AuthManager;
-use crate::platforms::chaoxing::parser::parse_self_test_snapshot;
+use crate::platforms::chaoxing::parser::{
+    parse_completed_assignment_snapshot, parse_self_test_snapshot,
+};
 use crate::platforms::RemoteQuestion;
+use crate::platforms::RemoteSourceKind;
 
 fn db_err(e: AppError) -> String {
     e.to_string()
@@ -44,6 +47,10 @@ fn run_queued_to_review(
     job_id: &str,
     data_dir: &Path,
 ) -> Result<ImportJobDto, String> {
+    // Recover the selected sources from their dedicated column so retries and
+    // intermediate diagnostics writes never lose them.
+    let sources: Vec<ImportSourceInput> = db.get_import_job_sources(job_id).map_err(db_err)?;
+
     // Stage: authenticating
     db.update_import_job_stage(job_id, "authenticating", 5, None)
         .map_err(db_err)?;
@@ -62,16 +69,6 @@ fn run_queued_to_review(
     // Stage: discovering
     db.update_import_job_stage(job_id, "discovering", 10, None)
         .map_err(db_err)?;
-
-    let job = db.get_import_job(job_id).map_err(db_err)?;
-    let sources: Vec<ImportSourceInput> = job
-        .diagnostics
-        .as_ref()
-        .and_then(|d| {
-            d.first()
-                .and_then(|s| serde_json::from_str::<Vec<ImportSourceInput>>(s).ok())
-        })
-        .unwrap_or_default();
 
     if sources.is_empty() {
         db.update_import_job_stage(job_id, "failed", 10, Some(&["未找到导入来源".into()]))
@@ -132,7 +129,10 @@ fn run_queued_to_review(
         db.update_import_job_stage(job_id, "parsing", progress, None)
             .map_err(db_err)?;
 
-        let report = parse_self_test_snapshot(&snapshot);
+        let report = match remote_source.remote_kind {
+            RemoteSourceKind::CompletedAssignment => parse_completed_assignment_snapshot(&snapshot),
+            _ => parse_self_test_snapshot(&snapshot),
+        };
 
         if let Err(conservation_err) = report.validate_quantity_conservation() {
             diags.push(format!(
@@ -159,17 +159,10 @@ fn run_queued_to_review(
     // Stage: review — insert candidates
     db.update_import_job_stage(job_id, "review", 80, Some(&diags))
         .map_err(db_err)?;
-
-    let source_json = serde_json::to_string(&sources).unwrap_or_default();
-    let mut all_diags = diags;
-    all_diags.push(source_json);
-
-    db.update_import_job_stage(job_id, "review", 80, Some(&all_diags))
-        .map_err(db_err)?;
     db.insert_candidates(job_id, &all_questions)
         .map_err(db_err)?;
 
-    db.update_import_job_stage(job_id, "review", 85, Some(&all_diags))
+    db.update_import_job_stage(job_id, "review", 85, Some(&diags))
         .map_err(db_err)?;
     db.get_import_job(job_id).map_err(db_err)
 }

@@ -55,6 +55,7 @@ pub fn run() {
             commands::discover_chaoxing_account,
             commands::discover_chaoxing_courses,
             commands::discover_chaoxing_self_tests,
+            commands::discover_chaoxing_assignments,
             commands::create_import_job,
             commands::run_import_pipeline,
             commands::get_import_job,

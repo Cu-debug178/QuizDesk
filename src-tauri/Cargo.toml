@@ -34,6 +34,11 @@ url = "2"
 scraper = "0.23"
 secrecy = { version = "0.10", features = ["serde"] }
 tokio = { version = "1", features = ["time"] }
+# fanyalogin 表单加密：aes 0.8 / cbc 0.1 是同一代 cipher 0.4 API，
+# 且 MSRV 与本项目的 rust-version = 1.77.2 兼容（aes 0.9 / cbc 0.2 需要更高 MSRV）。
+aes = "0.8"
+cbc = "0.1"
+base64 = "0.22"
 
 [features]
 test-utils = []

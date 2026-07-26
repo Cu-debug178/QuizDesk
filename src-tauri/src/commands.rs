@@ -2,7 +2,10 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::{db::Database, imports::service, models::*, platforms::chaoxing::auth::AuthManager};
+use crate::{
+    db::Database, imports::service, models::*, platforms::chaoxing::auth::AuthManager,
+    platforms::RemoteSource,
+};
 
 pub struct AppState {
     pub database: Mutex<Database>,
@@ -103,17 +106,41 @@ pub fn set_progress_status(
     })
 }
 
+/// Persist a connected platform account to the database so import jobs can
+/// reference it via foreign key. Login itself only holds the session in memory.
+fn persist_account(
+    state: &State<'_, AppState>,
+    status: &PlatformAccountStatusDto,
+) -> Result<(), String> {
+    if status.status != "connected" {
+        return Ok(());
+    }
+    let database = state
+        .database
+        .lock()
+        .map_err(|_| "数据库状态锁已损坏".to_owned())?;
+    database
+        .ensure_platform_account(&status.id, &status.provider, &status.display_name)
+        .map_err(|error| error.to_string())
+}
+
+/// 必须是 async command：在 Windows 上，同步 command 里创建 WebView 窗口会死锁
+/// （wry#583，见 WebviewWindowBuilder 文档的 Known issues），表现就是
+/// 点“打开登录窗口”之后什么都不弹、也不报错。
 #[tauri::command]
-pub fn open_chaoxing_login(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn open_chaoxing_login(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.auth_manager.open_login(&app)
 }
 
+/// 同上：`WebviewWindow::close()` 等窗口方法在同步 command 里同样会死锁。
 #[tauri::command]
-pub fn complete_chaoxing_login(
+pub async fn complete_chaoxing_login(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PlatformAccountStatusDto, String> {
-    state.auth_manager.complete_login(&app)
+    let status = state.auth_manager.complete_login(&app).await?;
+    persist_account(&state, &status)?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -130,19 +157,28 @@ pub fn disconnect_platform_account(
     state.auth_manager.disconnect()
 }
 
+/// async command：登录请求本身是 `.await`，不能在 tauri 的 async runtime 线程上
+/// 再 `block_on`；同步 command 也会让登录期间整个界面卡住。
 #[tauri::command]
-pub fn quick_chaoxing_login(
+pub async fn quick_chaoxing_login(
     input: QuickLoginInput,
     state: State<'_, AppState>,
 ) -> Result<PlatformAccountStatusDto, String> {
-    state.auth_manager.quick_login(&input.phone, input.password)
+    let status = state
+        .auth_manager
+        .quick_login(&input.phone, input.password)
+        .await?;
+    persist_account(&state, &status)?;
+    Ok(status)
 }
 
 #[tauri::command]
 pub fn discover_chaoxing_account(
     state: State<'_, AppState>,
 ) -> Result<PlatformAccountStatusDto, String> {
-    state.auth_manager.discover_account_info()
+    let status = state.auth_manager.discover_account_info()?;
+    persist_account(&state, &status)?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -154,12 +190,30 @@ pub fn discover_chaoxing_courses(
         .into_iter()
         .map(|c| RemoteCourseDto {
             id: c.id,
+            course_id: c.course_id,
+            class_id: c.class_id,
+            cpi: c.cpi,
             name: c.name,
             class_name: c.class_name,
             school_name: c.school_name,
             source_count: c.source_count,
         })
         .collect())
+}
+
+fn to_source_dto(s: RemoteSource) -> RemoteSourceDto {
+    RemoteSourceDto {
+        id: s.id,
+        provider: "chaoxing".into(),
+        course_id: s.course_id,
+        remote_kind: serde_json::to_string(&s.remote_kind)
+            .unwrap_or_else(|_| "\"self_test\"".into())
+            .trim_matches('"')
+            .to_owned(),
+        title: s.title,
+        question_count: s.question_count,
+        remote_url_redacted: s.remote_url_redacted,
+    }
 }
 
 #[tauri::command]
@@ -171,21 +225,19 @@ pub fn discover_chaoxing_self_tests(
         state
             .auth_manager
             .discover_self_tests(&input.course_id, &input.class_id, &input.cpi)?;
-    Ok(sources
-        .into_iter()
-        .map(|s| RemoteSourceDto {
-            id: s.id,
-            provider: "chaoxing".into(),
-            course_id: s.course_id,
-            remote_kind: serde_json::to_string(&s.remote_kind)
-                .unwrap_or_else(|_| "\"self_test\"".into())
-                .trim_matches('"')
-                .to_owned(),
-            title: s.title,
-            question_count: s.question_count,
-            remote_url_redacted: s.remote_url_redacted,
-        })
-        .collect())
+    Ok(sources.into_iter().map(to_source_dto).collect())
+}
+
+#[tauri::command]
+pub fn discover_chaoxing_assignments(
+    input: DiscoverSelfTestsInput,
+    state: State<'_, AppState>,
+) -> Result<Vec<RemoteSourceDto>, String> {
+    let sources =
+        state
+            .auth_manager
+            .discover_assignments(&input.course_id, &input.class_id, &input.cpi)?;
+    Ok(sources.into_iter().map(to_source_dto).collect())
 }
 
 // ── Import job commands ──

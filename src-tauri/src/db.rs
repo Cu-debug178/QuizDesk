@@ -18,6 +18,7 @@ const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002: &str =
     include_str!("../migrations/0002_subjects_preferences_and_session_options.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_platform_imports.sql");
+const MIGRATION_0004: &str = include_str!("../migrations/0004_import_job_sources.sql");
 const LEGACY_SEED: &str = include_str!("../resources/legacy-question-bank.json");
 const UUID_NAMESPACE: Uuid = Uuid::from_u128(0x7db568c6_4a78_4b83_aee5_d616c58a57d8);
 const PREFERENCES_KEY: &str = "quizdesk.preferences.v1";
@@ -82,6 +83,9 @@ impl Database {
         }
         if version < 3 {
             self.apply_migration(MIGRATION_0003)?;
+        }
+        if version < 4 {
+            self.apply_migration(MIGRATION_0004)?;
         }
         Ok(())
     }
@@ -746,14 +750,29 @@ impl Database {
             return Err(AppError::Validation("至少需要一个来源".into()));
         }
         let id = Uuid::new_v4().to_string();
+        // Persist the selected sources in their own column so the discovering
+        // stage can recover them regardless of later diagnostics writes/retries.
+        let sources_json = serde_json::to_string(&input.sources)?;
         let tx = self.connection.transaction()?;
         tx.execute(
-            "INSERT INTO import_jobs(id, profile_id, bank_id, provider, account_id, stage, status, progress)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 'queued', 0)",
-            params![id, input.profile_id, input.bank_id, input.provider, input.account_id],
+            "INSERT INTO import_jobs(id, profile_id, bank_id, provider, account_id, stage, status, progress, sources_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 'queued', 0, ?6)",
+            params![id, input.profile_id, input.bank_id, input.provider, input.account_id, sources_json],
         )?;
         tx.commit()?;
         self.get_import_job(&id)
+    }
+
+    /// Recover the remote sources selected when the import job was created.
+    pub fn get_import_job_sources(&self, job_id: &str) -> AppResult<Vec<ImportSourceInput>> {
+        let sources_json: Option<String> = self.connection.query_row(
+            "SELECT sources_json FROM import_jobs WHERE id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )?;
+        Ok(sources_json
+            .and_then(|json| serde_json::from_str::<Vec<ImportSourceInput>>(&json).ok())
+            .unwrap_or_default())
     }
 
     pub fn get_import_job(&self, job_id: &str) -> AppResult<ImportJobDto> {
