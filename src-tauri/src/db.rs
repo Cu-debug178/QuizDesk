@@ -16,6 +16,7 @@ use crate::models::*;
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002: &str =
     include_str!("../migrations/0002_subjects_preferences_and_session_options.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_platform_imports.sql");
 const LEGACY_SEED: &str = include_str!("../resources/legacy-question-bank.json");
 const UUID_NAMESPACE: Uuid = Uuid::from_u128(0x7db568c6_4a78_4b83_aee5_d616c58a57d8);
 const PREFERENCES_KEY: &str = "quizdesk.preferences.v1";
@@ -77,6 +78,9 @@ impl Database {
         }
         if version < 2 {
             self.apply_migration(MIGRATION_0002)?;
+        }
+        if version < 3 {
+            self.apply_migration(MIGRATION_0003)?;
         }
         Ok(())
     }
@@ -1822,5 +1826,122 @@ mod tests {
         database.activate_profile(&profile_id).unwrap();
         let first_questions = database.list_questions(&profile_id).unwrap();
         assert_eq!(first_questions[0].progress.attempts, 1);
+    }
+
+    #[test]
+    fn migration_v3_upgrades_v2_database() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION_0001).unwrap();
+        connection.execute_batch(MIGRATION_0002).unwrap();
+        connection.execute_batch(MIGRATION_0003).unwrap();
+
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+
+        connection
+            .execute(
+                "INSERT INTO platform_accounts(id, provider, display_name, auth_method, status)
+                 VALUES ('a1', 'chaoxing', '测试账号', 'webview', 'connected')",
+                [],
+            )
+            .unwrap();
+
+        connection
+            .execute(
+                "INSERT INTO remote_sources(id, account_id, provider, remote_kind, course_id, title)
+                 VALUES ('rs1', 'a1', 'chaoxing', 'self_test', 'c1', '自测1')",
+                [],
+            )
+            .unwrap();
+
+        // Duplicate remote identity should be rejected
+        let duplicate = connection.execute(
+            "INSERT INTO remote_sources(id, account_id, provider, remote_kind, course_id, title)
+             VALUES ('rs2', 'a1', 'chaoxing', 'self_test', 'c1', '自测1v2')",
+            [],
+        );
+        assert!(duplicate.is_err());
+
+        // import_candidates require a valid import_job
+        let no_job = connection.execute(
+            "INSERT INTO import_candidates(id, import_job_id, ordinal, normalized_question_json)
+             VALUES ('ic1', 'nonexistent', 0, '{}')",
+            [],
+        );
+        assert!(no_job.is_err());
+    }
+
+    #[test]
+    fn migration_v3_upgrades_v1_database() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION_0001).unwrap();
+        connection.execute_batch(MIGRATION_0003).unwrap();
+
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+    }
+
+    #[test]
+    fn migration_v3_preserves_existing_import_jobs() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION_0001).unwrap();
+        connection
+            .execute(
+                "INSERT INTO import_jobs(id, status, progress) VALUES ('j1', 'queued', 0)",
+                [],
+            )
+            .unwrap();
+        connection.execute_batch(MIGRATION_0003).unwrap();
+
+        let status: String = connection
+            .query_row("SELECT status FROM import_jobs WHERE id = 'j1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "queued");
+        let stage: String = connection
+            .query_row("SELECT stage FROM import_jobs WHERE id = 'j1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(stage, "queued");
+        let cancel: i64 = connection
+            .query_row(
+                "SELECT cancel_requested FROM import_jobs WHERE id = 'j1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cancel, 0);
+    }
+
+    #[test]
+    fn platform_accounts_has_no_credential_columns() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(MIGRATION_0001).unwrap();
+        connection.execute_batch(MIGRATION_0002).unwrap();
+        connection.execute_batch(MIGRATION_0003).unwrap();
+
+        let columns: Vec<String> = connection
+            .prepare("PRAGMA table_info('platform_accounts')")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+
+        for column in &columns {
+            let lower = column.to_lowercase();
+            assert!(
+                !lower.contains("password")
+                    && !lower.contains("cookie")
+                    && !lower.contains("token"),
+                "platform_accounts must not contain credential column: {column}"
+            );
+        }
     }
 }
