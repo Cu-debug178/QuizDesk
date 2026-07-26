@@ -11,8 +11,9 @@ use secrecy::{ExposeSecret, SecretString};
 use sha2::Digest;
 
 use crate::platforms::chaoxing::models::{
-        ChaoxingAccountInfo, ChaoxingCourseChannel, ChaoxingCourseListResponse,
-        ChaoxingSelfTestListResponse, ChaoxingSelfTestItem,
+        ChaoxingAccountInfo, ChaoxingAssignmentItem, ChaoxingAssignmentListResponse,
+        ChaoxingCourseChannel, ChaoxingCourseListResponse,
+        ChaoxingSelfTestItem, ChaoxingSelfTestListResponse,
     };
     use crate::platforms::{
         AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSource, RemoteSourceKind,
@@ -370,6 +371,44 @@ impl ChaoxingClient {
                     question_count,
                     remote_url_redacted: format!(
                         "https://mooc1.chaoxing.com/mooc-ans/course/question/{}/{}/{}",
+                        course_id, class_id, exam_id
+                    ),
+                })
+            })
+            .collect();
+        Ok(sources)
+    }
+
+    pub async fn discover_completed_assignments(
+        &self,
+        course_id: &str,
+        class_id: &str,
+        cpi: &str,
+    ) -> Result<Vec<RemoteSource>, PlatformError> {
+        let url = format!(
+            "https://mooc1.chaoxing.com/mooc-ans/course/assignment/{}/{}/list?cpi={}",
+            course_id, class_id, cpi
+        );
+        let response: ChaoxingAssignmentListResponse = self.get_json(&url).await?;
+        if response.result != Some(1) {
+            return Err(PlatformError::SessionExpired);
+        }
+        let items = response.data.unwrap_or_default();
+        let sources: Vec<RemoteSource> = items
+            .into_iter()
+            .filter_map(|item: ChaoxingAssignmentItem| {
+                let exam_id = item.exam_id?;
+                let title = item.title.unwrap_or_else(|| format!("作业 {}", exam_id));
+                let question_count = item.question_count;
+                Some(RemoteSource {
+                    id: format!("chaoxing-assignment-{}", exam_id),
+                    provider: Provider::Chaoxing,
+                    course_id: course_id.to_owned(),
+                    remote_kind: RemoteSourceKind::CompletedAssignment,
+                    title,
+                    question_count,
+                    remote_url_redacted: format!(
+                        "https://mooc1.chaoxing.com/mooc-ans/course/assignment/{}/{}/{}",
                         course_id, class_id, exam_id
                     ),
                 })
@@ -751,5 +790,34 @@ mod discovery_tests {
         assert_eq!(data.len(), 2);
         assert_eq!(data[0].exam_id, Some(1001));
         assert_eq!(data[1].title.as_deref(), Some("第二章"));
+    }
+
+    #[tokio::test]
+    async fn discover_assignments_parses_list() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/mooc-ans/course/assignment/100/1/list"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({
+                    "result": 1,
+                    "data": [
+                        {"examId": 2001, "title": "第一章作业", "questionCount": 10, "status": "graded"},
+                        {"examId": 2002, "title": "第二章作业", "questionCount": 8, "status": "submitted"}
+                    ]
+                }),
+            ))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let response: crate::platforms::chaoxing::models::ChaoxingAssignmentListResponse = client
+            .get_json(&format!("{}/mooc-ans/course/assignment/100/1/list", server.uri()))
+            .await
+            .unwrap();
+        let data = response.data.unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].exam_id, Some(2001));
+        assert_eq!(data[0].status.as_deref(), Some("graded"));
+        assert_eq!(data[1].title.as_deref(), Some("第二章作业"));
     }
 }

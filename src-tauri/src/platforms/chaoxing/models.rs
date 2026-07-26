@@ -79,6 +79,30 @@ pub struct ChaoxingAccountInfo {
     pub uid: Option<String>,
 }
 
+/// Completed assignment listing response.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaoxingAssignmentListResponse {
+    pub result: Option<i32>,
+    pub msg: Option<String>,
+    #[serde(rename = "data")]
+    pub data: Option<Vec<ChaoxingAssignmentItem>>,
+}
+
+/// A single assignment item.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChaoxingAssignmentItem {
+    #[serde(rename = "examId")]
+    pub exam_id: Option<i64>,
+    #[serde(rename = "title")]
+    pub title: Option<String>,
+    #[serde(rename = "questionCount")]
+    pub question_count: Option<i64>,
+    #[serde(rename = "status")]
+    pub status: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +184,22 @@ mod tests {
         // Course ID must be stable — use numbers, not names
         assert!(c.course_id.is_some());
         assert!(c.course_id.unwrap() > 0);
+    }
+
+    #[test]
+    fn parse_assignment_list() {
+        let json = r#"{
+            "result": 1,
+            "data": [
+                {"examId": 200, "title": "第一章作业", "questionCount": 10, "status": "graded"},
+                {"examId": 201, "title": "第二章作业", "questionCount": 8, "status": "submitted"}
+            ]
+        }"#;
+        let parsed: ChaoxingAssignmentListResponse = serde_json::from_str(json).unwrap();
+        let data = parsed.data.unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].exam_id, Some(200));
+        assert_eq!(data[0].status.as_deref(), Some("graded"));
+        assert_eq!(data[1].status.as_deref(), Some("submitted"));
     }
 }

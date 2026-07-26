@@ -3,7 +3,7 @@ use crate::platforms::{
 };
 
 /// Parser version — bump when the parsing logic changes.
-const PARSER_VERSION: &str = "0.1.0";
+const PARSER_VERSION: &str = "0.2.0";
 
 /// Supported question types.
 const SUPPORTED_TYPES: &[&str] = &["single_choice", "multiple_choice", "true_false", "fill_blank"];
@@ -92,6 +92,189 @@ pub fn parse_self_test_snapshot(snapshot: &RemoteSnapshot) -> ParseReport {
         unsupported_questions: unsupported,
         diagnostics,
     }
+}
+
+/// Parse a completed assignment HTML snapshot into a ParseReport.
+///
+/// Assignment pages differ from self-test pages:
+/// - May contain both student answers AND official answers
+/// - Official answers only appear when the teacher has published them
+/// - Student answers are never treated as official
+/// - Teacher annotations/feedback may be present
+pub fn parse_completed_assignment_snapshot(snapshot: &RemoteSnapshot) -> ParseReport {
+    let body = String::from_utf8_lossy(&snapshot.raw_bytes).to_string();
+    let document = scraper::Html::parse_document(&body);
+
+    let question_blocks = extract_question_blocks(&document);
+    let source_question_count = question_blocks.len() as i64;
+
+    let mut complete: Vec<RemoteQuestion> = Vec::new();
+    let mut partial: Vec<RemoteQuestion> = Vec::new();
+    let mut unsupported: Vec<RemoteQuestion> = Vec::new();
+    let mut diagnostics: Vec<String> = Vec::new();
+
+    for (idx, block) in question_blocks.into_iter().enumerate() {
+        let ordinal = (idx + 1) as i64;
+        let question_type = detect_question_type(&block);
+
+        if !SUPPORTED_TYPES.contains(&question_type.as_str()) {
+            unsupported.push(RemoteQuestion {
+                remote_id: format!("q-unsupported-{}", ordinal),
+                source_id: snapshot.source_id.clone(),
+                ordinal,
+                question_type,
+                supported: false,
+                stem: String::new(),
+                options: vec![],
+                answer: None,
+                answer_confidence: AnswerConfidence::Missing,
+                analysis: None,
+                diagnostics: vec!["不支持的题型".into()],
+                raw_location: format!("ordinal:{}", ordinal),
+            });
+            continue;
+        }
+
+        let stem = extract_stem(&block);
+        let options = extract_options(&block);
+
+        // For assignments: check for official answer first, then student answer
+        let (answer, confidence, _student_answer) = extract_assignment_answers(&block, &question_type);
+
+        let mut question_diags: Vec<String> = Vec::new();
+
+        if stem.is_empty() {
+            question_diags.push("题干为空".into());
+        }
+        if options.is_empty() && question_type != "fill_blank" {
+            question_diags.push("选项为空".into());
+        }
+
+        let all_diags = question_diags.clone();
+
+        let question = RemoteQuestion {
+            remote_id: format!("q-{}", ordinal),
+            source_id: snapshot.source_id.clone(),
+            ordinal,
+            question_type: question_type.clone(),
+            supported: true,
+            stem,
+            options,
+            answer,
+            answer_confidence: confidence,
+            analysis: extract_assignment_analysis(&block),
+            diagnostics: all_diags.clone(),
+            raw_location: format!("ordinal:{}", ordinal),
+        };
+
+        if question_diags.is_empty() {
+            complete.push(question);
+        } else {
+            partial.push(question);
+        }
+    }
+
+    if source_question_count == 0 {
+        diagnostics.push("页面未发现任何题目".into());
+    }
+
+    ParseReport {
+        parser_version: PARSER_VERSION.into(),
+        snapshot_sha256: snapshot.sha256.clone(),
+        source_question_count,
+        complete_questions: complete,
+        partial_questions: partial,
+        unsupported_questions: unsupported,
+        diagnostics,
+    }
+}
+
+/// Extract answers from an assignment block, distinguishing official from student answers.
+fn extract_assignment_answers(
+    block: &QuestionBlock,
+    question_type: &str,
+) -> (Option<String>, AnswerConfidence, Option<String>) {
+    // Try official/standard answer selectors first
+    let official_selectors = [
+        ".mark_answer",
+        ".correct-answer",
+        ".right_answer",
+        ".standard-answer",
+        ".answer-key",
+    ];
+
+    let mut official_answer: Option<String> = None;
+    for selector_str in &official_selectors {
+        if let Ok(selector) = scraper::Selector::parse(selector_str) {
+            let fragment = scraper::Html::parse_fragment(&block.html);
+            if let Some(el) = fragment.select(&selector).next() {
+                let text = el.text().collect::<Vec<_>>().join(" ").trim().to_owned();
+                if !text.is_empty() {
+                    official_answer = Some(normalize_answer(&text, question_type));
+                    break;
+                }
+            }
+        }
+    }
+
+    // Try student answer selectors
+    let student_selectors = [
+        ".mark_key",
+        ".student-answer",
+        ".user-answer",
+        ".my-answer",
+        ".submit-answer",
+    ];
+
+    let mut student_answer: Option<String> = None;
+    for selector_str in &student_selectors {
+        if let Ok(selector) = scraper::Selector::parse(selector_str) {
+            let fragment = scraper::Html::parse_fragment(&block.html);
+            if let Some(el) = fragment.select(&selector).next() {
+                let text = el.text().collect::<Vec<_>>().join(" ").trim().to_owned();
+                if !text.is_empty() {
+                    student_answer = Some(normalize_answer(&text, question_type));
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(answer) = official_answer {
+        (Some(answer), AnswerConfidence::Official, student_answer)
+    } else if let Some(answer) = student_answer {
+        (Some(answer), AnswerConfidence::StudentMarkedUnverified, None)
+    } else {
+        (None, AnswerConfidence::Missing, None)
+    }
+}
+
+/// Extract analysis from an assignment block, including teacher feedback.
+fn extract_assignment_analysis(block: &QuestionBlock) -> Option<String> {
+    let analysis_selectors = [
+        ".analysis",
+        ".explanation",
+        ".answer-analysis",
+        ".mark_analysis",
+        ".analysis_content",
+        ".teacher-feedback",
+        ".teacher-comment",
+        ".correction",
+    ];
+
+    for selector_str in &analysis_selectors {
+        if let Ok(selector) = scraper::Selector::parse(selector_str) {
+            let fragment = scraper::Html::parse_fragment(&block.html);
+            if let Some(el) = fragment.select(&selector).next() {
+                let text = el.text().collect::<Vec<_>>().join(" ").trim().to_owned();
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// A parsed question block containing HTML fragments.
@@ -520,5 +703,82 @@ mod tests {
         let q = &report.complete_questions[0];
         assert_eq!(q.answer.as_deref(), Some("A"));
         assert_eq!(q.answer_confidence, AnswerConfidence::StudentMarkedUnverified);
+    }
+
+    // ── Assignment parser tests ──
+
+    #[test]
+    fn assignment_parses_official_answer_when_present() {
+        let html = r#"<div class="questionLi">
+            <div class="mark_content">中国的首都是哪里？</div>
+            <ul>
+                <li class="mark_letter">A. 北京</li>
+                <li class="mark_letter">B. 上海</li>
+            </ul>
+            <div class="mark_answer">A</div>
+            <div class="mark_key">B</div>
+        </div>"#;
+        let snapshot = make_snapshot(html);
+        let report = parse_completed_assignment_snapshot(&snapshot);
+
+        let q = &report.complete_questions[0];
+        // Official answer takes priority over student answer
+        assert_eq!(q.answer.as_deref(), Some("A"));
+        assert_eq!(q.answer_confidence, AnswerConfidence::Official);
+    }
+
+    #[test]
+    fn assignment_student_answer_only_marked_unverified() {
+        let html = r#"<div class="questionLi">
+            <div class="mark_content">题目</div>
+            <ul>
+                <li class="mark_letter">A. 正确</li>
+                <li class="mark_letter">B. 错误</li>
+            </ul>
+            <div class="student-answer">B</div>
+        </div>"#;
+        let snapshot = make_snapshot(html);
+        let report = parse_completed_assignment_snapshot(&snapshot);
+
+        let q = &report.complete_questions[0];
+        assert_eq!(q.answer.as_deref(), Some("B"));
+        assert_eq!(q.answer_confidence, AnswerConfidence::StudentMarkedUnverified);
+    }
+
+    #[test]
+    fn assignment_with_teacher_feedback() {
+        let html = r#"<div class="questionLi">
+            <div class="mark_content">题目</div>
+            <ul>
+                <li class="mark_letter">A. 正确</li>
+                <li class="mark_letter">B. 错误</li>
+            </ul>
+            <div class="mark_answer">A</div>
+            <div class="teacher-feedback">注意审题，区分概念</div>
+        </div>"#;
+        let snapshot = make_snapshot(html);
+        let report = parse_completed_assignment_snapshot(&snapshot);
+
+        let q = &report.complete_questions[0];
+        assert_eq!(q.answer_confidence, AnswerConfidence::Official);
+        assert!(q.analysis.is_some());
+        assert!(q.analysis.as_ref().unwrap().contains("注意审题"));
+    }
+
+    #[test]
+    fn assignment_quantity_conservation_holds() {
+        let html = r#"<div class="questionLi">
+            <div class="mark_content">题目1</div>
+            <ul><li class="mark_letter">A. 选项</li></ul>
+            <div class="mark_answer">A</div>
+        </div>
+        <div class="questionLi">
+            <div class="mark_content">题目2</div>
+            <ul><li class="mark_letter">A. 选项</li></ul>
+            <div class="student-answer">A</div>
+        </div>"#;
+        let snapshot = make_snapshot(html);
+        let report = parse_completed_assignment_snapshot(&snapshot);
+        assert!(report.validate_quantity_conservation().is_ok());
     }
 }
