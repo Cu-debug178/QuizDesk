@@ -620,4 +620,288 @@ mod tests {
         // Duplicate fingerprint should prevent re-import
         assert!(ids2.is_empty());
     }
+
+    #[test]
+    fn cancel_transitions_to_cancelled() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: bootstrap.active_profile_id.clone(),
+            bank_id: bootstrap.banks[0].id.clone(),
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources: vec![make_test_source()],
+        };
+
+        let job = db.create_import_job(&input).unwrap();
+        assert_eq!(job.stage, "queued");
+
+        cancel_import(&mut db, &job.id).unwrap();
+
+        let reloaded = db.get_import_job(&job.id).unwrap();
+        assert_eq!(reloaded.stage, "cancelled");
+    }
+
+    #[test]
+    fn failed_job_can_be_retried() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: bootstrap.active_profile_id.clone(),
+            bank_id: bootstrap.banks[0].id.clone(),
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources: vec![make_test_source()],
+        };
+
+        let job = db.create_import_job(&input).unwrap();
+        db.update_import_job_stage(&job.id, "failed", 50, Some(&["网络错误".to_string()]))
+            .unwrap();
+
+        let reloaded = db.get_import_job(&job.id).unwrap();
+        assert_eq!(reloaded.stage, "failed");
+
+        // Reset for retry — resets to authenticating so pipeline can re-verify session
+        db.reset_job_for_retry(&job.id).unwrap();
+        let reset = db.get_import_job(&job.id).unwrap();
+        assert_eq!(reset.stage, "authenticating");
+        assert_eq!(reset.retry_count, 1);
+    }
+
+    #[test]
+    fn review_stage_survives_restart() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+        let profile_id = bootstrap.active_profile_id.clone();
+        let bank_id = bootstrap.banks[0].id.clone();
+
+        let sources = vec![make_test_source()];
+        let source_json = serde_json::to_string(&sources).unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: profile_id.clone(),
+            bank_id: bank_id.clone(),
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources,
+        };
+
+        let job = db.create_import_job(&input).unwrap();
+        db.update_import_job_stage(&job.id, "review", 80, Some(&[source_json]))
+            .unwrap();
+
+        let questions = vec![RemoteQuestion {
+            remote_id: "q-1".into(),
+            source_id: "src-1".into(),
+            ordinal: 1,
+            question_type: "single_choice".into(),
+            supported: true,
+            stem: "重启后恢复的题目".into(),
+            options: vec!["A. 选项1".into(), "B. 选项2".into()],
+            answer: Some("A".into()),
+            answer_confidence: AnswerConfidence::Official,
+            analysis: None,
+            diagnostics: vec![],
+            raw_location: "ordinal:1".into(),
+        }];
+
+        let candidates = db.insert_candidates(&job.id, &questions).unwrap();
+        assert_eq!(candidates.len(), 1);
+
+        // Simulate restart: re-open DB and load the job
+        let reloaded = db.get_import_job(&job.id).unwrap();
+        assert_eq!(reloaded.stage, "review");
+        assert_eq!(reloaded.candidates.len(), 1);
+        assert_eq!(reloaded.candidates[0].decision, "pending");
+        assert_eq!(reloaded.candidates[0].stem, "重启后恢复的题目");
+    }
+
+    #[test]
+    fn same_source_imported_twice_only_creates_one_set_of_questions() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+        let bank_id = bootstrap.banks[0].id.clone();
+
+        let sources = vec![make_test_source()];
+        let source_json = serde_json::to_string(&sources).unwrap();
+
+        let question = RemoteQuestion {
+            remote_id: "q-1".into(),
+            source_id: "src-1".into(),
+            ordinal: 1,
+            question_type: "single_choice".into(),
+            supported: true,
+            stem: "同一题目".into(),
+            options: vec!["A. 选项".into()],
+            answer: Some("A".into()),
+            answer_confidence: AnswerConfidence::Official,
+            analysis: None,
+            diagnostics: vec![],
+            raw_location: "ordinal:1".into(),
+        };
+
+        let data_dir = std::env::temp_dir();
+
+        // First import
+        let job1 = db
+            .create_import_job(&CreateImportJobInput {
+                profile_id: bootstrap.active_profile_id.clone(),
+                bank_id: bank_id.clone(),
+                account_id: "chaoxing-account".into(),
+                provider: "chaoxing".into(),
+                sources: sources.clone(),
+            })
+            .unwrap();
+        db.update_import_job_stage(&job1.id, "review", 80, Some(&[source_json.clone()]))
+            .unwrap();
+        let c1 = db.insert_candidates(&job1.id, &[question.clone()]).unwrap();
+        db.update_candidate_decisions(
+            &job1.id,
+            &[CandidateDecisionInput {
+                candidate_id: c1[0].id.clone(),
+                decision: "accepted".into(),
+            }],
+        )
+        .unwrap();
+        let ids1 = db
+            .commit_imported_questions(&job1.id, &bank_id, &data_dir)
+            .unwrap();
+        assert_eq!(ids1.len(), 1);
+
+        let before_count = db.list_questions(&bootstrap.active_profile_id).unwrap().len();
+
+        // Second import of same source
+        let sources2 = vec![make_test_source()];
+        let source_json2 = serde_json::to_string(&sources2).unwrap();
+        let job2 = db
+            .create_import_job(&CreateImportJobInput {
+                profile_id: bootstrap.active_profile_id.clone(),
+                bank_id: bank_id.clone(),
+                account_id: "chaoxing-account".into(),
+                provider: "chaoxing".into(),
+                sources: sources2,
+            })
+            .unwrap();
+        db.update_import_job_stage(&job2.id, "review", 80, Some(&[source_json2]))
+            .unwrap();
+        let c2 = db.insert_candidates(&job2.id, &[question]).unwrap();
+        db.update_candidate_decisions(
+            &job2.id,
+            &[CandidateDecisionInput {
+                candidate_id: c2[0].id.clone(),
+                decision: "accepted".into(),
+            }],
+        )
+        .unwrap();
+        let ids2 = db
+            .commit_imported_questions(&job2.id, &bank_id, &data_dir)
+            .unwrap();
+        assert!(ids2.is_empty());
+
+        let after_count = db.list_questions(&bootstrap.active_profile_id).unwrap().len();
+        assert_eq!(after_count, before_count);
+    }
+
+    #[test]
+    fn job_with_no_sources_fails_gracefully() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: bootstrap.active_profile_id.clone(),
+            bank_id: bootstrap.banks[0].id.clone(),
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources: vec![],
+        };
+
+        let err = db.create_import_job(&input).unwrap_err();
+        assert!(err.to_string().contains("至少需要一个来源"));
+    }
+
+    #[test]
+    fn cancelled_job_cannot_be_committed() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: bootstrap.active_profile_id.clone(),
+            bank_id: bootstrap.banks[0].id.clone(),
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources: vec![make_test_source()],
+        };
+
+        let job = db.create_import_job(&input).unwrap();
+        cancel_import(&mut db, &job.id).unwrap();
+
+        let err = commit_import(&mut db, &job.id, &std::env::temp_dir()).unwrap_err();
+        assert!(err.contains("不在待审核"));
+    }
+
+    #[test]
+    fn multiple_candidates_can_be_inserted_for_one_job() {
+        let mut db = Database::in_memory().unwrap();
+        seed_platform_account(&db);
+        let bootstrap = db.bootstrap().unwrap();
+        let bank_id = bootstrap.banks[0].id.clone();
+
+        let sources = vec![make_test_source()];
+        let source_json = serde_json::to_string(&sources).unwrap();
+
+        let input = CreateImportJobInput {
+            profile_id: bootstrap.active_profile_id.clone(),
+            bank_id,
+            account_id: "chaoxing-account".into(),
+            provider: "chaoxing".into(),
+            sources,
+        };
+
+        let job = db.create_import_job(&input).unwrap();
+        db.update_import_job_stage(&job.id, "review", 80, Some(&[source_json]))
+            .unwrap();
+
+        let both = vec![
+            RemoteQuestion {
+                remote_id: "q-1".into(),
+                source_id: "src-1".into(),
+                ordinal: 1,
+                question_type: "single_choice".into(),
+                supported: true,
+                stem: "题目".into(),
+                options: vec!["A. 选项".into()],
+                answer: Some("A".into()),
+                answer_confidence: AnswerConfidence::Official,
+                analysis: None,
+                diagnostics: vec![],
+                raw_location: "ordinal:1".into(),
+            },
+            RemoteQuestion {
+                remote_id: "q-2".into(),
+                source_id: "src-1".into(),
+                ordinal: 2,
+                question_type: "single_choice".into(),
+                supported: true,
+                stem: "题目".into(),
+                options: vec!["A. 选项".into()],
+                answer: Some("A".into()),
+                answer_confidence: AnswerConfidence::Official,
+                analysis: None,
+                diagnostics: vec![],
+                raw_location: "ordinal:2".into(),
+            },
+        ];
+        let candidates = db.insert_candidates(&job.id, &both).unwrap();
+        assert_eq!(candidates.len(), 2);
+        let reloaded = db.get_import_job(&job.id).unwrap();
+        assert_eq!(reloaded.candidates.len(), 2);
+    }
 }

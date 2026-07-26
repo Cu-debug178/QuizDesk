@@ -742,6 +742,9 @@ impl Database {
     // ── Import job methods ──
 
     pub fn create_import_job(&mut self, input: &CreateImportJobInput) -> AppResult<ImportJobDto> {
+        if input.sources.is_empty() {
+            return Err(AppError::Validation("至少需要一个来源".into()));
+        }
         let id = Uuid::new_v4().to_string();
         let tx = self.connection.transaction()?;
         tx.execute(
