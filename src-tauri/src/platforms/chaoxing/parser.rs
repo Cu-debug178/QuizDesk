@@ -1,5 +1,3 @@
-use sha2::Digest;
-
 use crate::platforms::{
     AnswerConfidence, ParseReport, RemoteQuestion, RemoteSnapshot,
 };

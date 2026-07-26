@@ -12,6 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::models::*;
+use crate::platforms::{RemoteQuestion, RemoteSnapshot};
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0002: &str =
@@ -737,6 +738,390 @@ impl Database {
         )?;
         read_progress(&self.connection, profile_id, question_id)
     }
+
+    // ── Import job methods ──
+
+    pub fn create_import_job(&mut self, input: &CreateImportJobInput) -> AppResult<ImportJobDto> {
+        let id = Uuid::new_v4().to_string();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO import_jobs(id, profile_id, bank_id, provider, account_id, stage, status, progress)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 'queued', 0)",
+            params![id, input.profile_id, input.bank_id, input.provider, input.account_id],
+        )?;
+        tx.commit()?;
+        self.get_import_job(&id)
+    }
+
+    pub fn get_import_job(&self, job_id: &str) -> AppResult<ImportJobDto> {
+        let (profile_id, bank_id, provider, account_id, stage, status, progress, retry_count, diagnostics_json, cancel_requested): (
+            String, String, Option<String>, Option<String>, String, String, i64, i64, Option<String>, i64,
+        ) = self.connection.query_row(
+            "SELECT profile_id, bank_id, provider, account_id, stage, status, progress,
+                    retry_count, diagnostics_json, cancel_requested
+             FROM import_jobs WHERE id = ?1",
+            [job_id],
+            |row| Ok((
+                row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
+                row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?,
+                row.get(8)?, row.get(9)?,
+            )),
+        )?;
+
+        let diagnostics: Option<Vec<String>> = diagnostics_json
+            .and_then(|json| serde_json::from_str(&json).ok());
+
+        let candidates = self.get_candidates_for_job(job_id)?;
+
+        Ok(ImportJobDto {
+            id: job_id.into(),
+            profile_id,
+            bank_id,
+            provider,
+            account_id,
+            stage,
+            status,
+            progress,
+            retry_count,
+            diagnostics,
+            cancel_requested: cancel_requested != 0,
+            candidates,
+        })
+    }
+
+    pub fn list_import_jobs(&self, profile_id: &str) -> AppResult<Vec<ImportJobDto>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM import_jobs WHERE profile_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let ids: Vec<String> = statement
+            .query_map([profile_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        ids.iter().map(|id| self.get_import_job(id)).collect()
+    }
+
+    pub fn update_import_job_stage(
+        &self,
+        job_id: &str,
+        stage: &str,
+        progress: i64,
+        diagnostics: Option<&[String]>,
+    ) -> AppResult<()> {
+        let diagnostics_json = diagnostics.map(|d| serde_json::to_string(d)).transpose()?;
+        self.connection.execute(
+            "UPDATE import_jobs SET stage = ?1, progress = ?2, diagnostics_json = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?4",
+            params![stage, progress, diagnostics_json, job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn request_cancel_import_job(&self, job_id: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE import_jobs SET cancel_requested = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            [job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_job_for_retry(&self, job_id: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE import_jobs SET stage = 'authenticating', retry_count = retry_count + 1, cancel_requested = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            [job_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn ensure_platform_account(&self, id: &str, provider: &str, display_name: &str) -> AppResult<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO platform_accounts(id, provider, display_name, auth_method, status)
+             VALUES (?1, ?2, ?3, 'webview', 'connected')",
+            params![id, provider, display_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn snapshot_exists_on_disk(sha256: &str, data_dir: &Path) -> bool {
+        data_dir.join("snapshots").join(format!("{sha256}.bin")).exists()
+    }
+
+    pub fn save_snapshot_to_disk(snapshot: &RemoteSnapshot, data_dir: &Path) -> AppResult<String> {
+        let snap_dir = data_dir.join("snapshots");
+        fs::create_dir_all(&snap_dir)?;
+        let path = snap_dir.join(format!("{}.bin", snapshot.sha256));
+        if !path.exists() {
+            fs::write(&path, &snapshot.raw_bytes)?;
+        }
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    pub fn insert_candidates(&self, job_id: &str, questions: &[RemoteQuestion]) -> AppResult<Vec<ImportCandidateDto>> {
+        let mut candidates = Vec::new();
+        for (idx, q) in questions.iter().enumerate() {
+            let id = Uuid::new_v4().to_string();
+            let normalized_json = serde_json::to_string(q)?;
+            let validation: Vec<String> = if q.supported { q.diagnostics.clone() } else { vec!["不支持的题型".into()] };
+            let validation_json = serde_json::to_string(&validation)?;
+            self.connection.execute(
+                "INSERT INTO import_candidates(id, import_job_id, ordinal, normalized_question_json, validation_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, job_id, idx as i64, normalized_json, validation_json],
+            )?;
+            candidates.push(ImportCandidateDto {
+                id,
+                import_job_id: job_id.into(),
+                ordinal: idx as i64,
+                remote_id: q.remote_id.clone(),
+                question_type: q.question_type.clone(),
+                supported: q.supported,
+                stem: q.stem.clone(),
+                options: q.options.clone(),
+                answer: q.answer.clone(),
+                answer_confidence: serde_json::to_string(&q.answer_confidence)
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_owned(),
+                analysis: q.analysis.clone(),
+                diagnostics: validation,
+                decision: "pending".into(),
+                duplicate_of_question_id: None,
+            });
+        }
+        Ok(candidates)
+    }
+
+    pub fn update_candidate_decisions(
+        &self,
+        job_id: &str,
+        decisions: &[CandidateDecisionInput],
+    ) -> AppResult<()> {
+        for d in decisions {
+            let changed = self.connection.execute(
+                "UPDATE import_candidates SET decision = ?1, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?2 AND import_job_id = ?3",
+                params![d.decision, d.candidate_id, job_id],
+            )?;
+            if changed == 0 {
+                return Err(AppError::Validation(format!(
+                    "候选题目 {} 不属于当前导入任务",
+                    d.candidate_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn commit_imported_questions(
+        &mut self,
+        job_id: &str,
+        bank_id: &str,
+        _data_dir: &Path,
+    ) -> AppResult<Vec<String>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id, normalized_question_json FROM import_candidates
+             WHERE import_job_id = ?1 AND decision = 'accepted' ORDER BY ordinal",
+        )?;
+        let rows = stmt.query_map([job_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let accepted = rows;
+
+        if accepted.is_empty() {
+            return Err(AppError::Validation("没有已接受的候选题目可导入".into()));
+        }
+
+        let tx = self.connection.transaction()?;
+        let mut question_ids = Vec::new();
+
+        for (candidate_id, normalized_json) in &accepted {
+            let question: RemoteQuestion = serde_json::from_str(normalized_json)
+                .map_err(|e| AppError::Validation(format!("候选题目数据损坏: {e}")))?;
+
+            let question_id = Uuid::new_v4().to_string();
+            let fingerprint = compute_question_fingerprint(&question);
+
+            // Check for existing duplicate
+            let duplicate_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM questions WHERE duplicate_fingerprint = ?1 AND archived_at IS NULL LIMIT 1",
+                    [&fingerprint],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if let Some(ref dup_id) = duplicate_id {
+                tx.execute(
+                    "UPDATE import_candidates SET duplicate_of_question_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                    params![dup_id, candidate_id],
+                )?;
+                continue;
+            }
+
+            let answer = question.answer.clone().unwrap_or_default();
+            let answer_status = match question.answer_confidence {
+                crate::platforms::AnswerConfidence::Official => "official",
+                crate::platforms::AnswerConfidence::StudentMarkedUnverified => "student_marked_unverified",
+                crate::platforms::AnswerConfidence::Missing => "missing",
+            };
+
+            tx.execute(
+                "INSERT INTO questions(id, legacy_id, bank_id, source_label, question_type, stem, score, answer_data, answer_status, source_submitted_answer, explanation, duplicate_fingerprint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    question_id,
+                    question_id.clone(),
+                    bank_id,
+                    format!("import:{}", &question.remote_id),
+                    question.question_type,
+                    question.stem,
+                    0.0,
+                    json!({"raw": answer}).to_string(),
+                    answer_status,
+                    "",
+                    question.analysis.unwrap_or_default(),
+                    fingerprint,
+                ],
+            )?;
+
+            // Insert options
+            for (pos, opt_text) in question.options.iter().enumerate() {
+                let key = option_key(opt_text, pos);
+                let option_id = Uuid::new_v4().to_string();
+                let is_correct = if question.question_type == "true_false" {
+                    let opt_answer = opt_text.trim_start_matches(|c: char| {
+                        c.is_ascii_alphabetic() || ".．、 ".contains(c)
+                    });
+                    normalize_judge(opt_answer) == normalize_judge(&answer)
+                } else {
+                    let answer_letters: Vec<char> = answer
+                        .to_uppercase()
+                        .chars()
+                        .filter(|c| c.is_ascii_uppercase())
+                        .collect();
+                    answer_letters.contains(&key.chars().next().unwrap_or_default())
+                };
+                tx.execute(
+                    "INSERT INTO question_options(id, question_id, option_key, content, position, is_correct)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![option_id, question_id, key, opt_text, pos as i64, i64::from(is_correct)],
+                )?;
+            }
+
+            // Insert answer aliases for fill_blank
+            if question.question_type == "fill_blank" && !answer.is_empty() {
+                for (pos, alias) in answer_candidates(&answer).iter().enumerate() {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO answer_aliases(id, question_id, slot_index, answer, normalized_answer)
+                         VALUES (?1, ?2, 0, ?3, ?4)",
+                        params![Uuid::new_v4().to_string(), question_id, alias, normalize_free(alias)],
+                    )?;
+                    if pos > 50 {
+                        break;
+                    }
+                }
+            }
+
+            // Create source_file entry for the remote source
+            let source_file_id = Uuid::new_v4().to_string();
+            let source_label = format!("chaoxing:{}", question.source_id);
+            let source_sha = format!("{:x}", Sha256::digest(source_file_id.as_bytes()));
+            tx.execute(
+                "INSERT INTO source_files(id, original_name, source_type, sha256, size_bytes, storage_path, parse_status)
+                 VALUES (?1, ?2, 'chaoxing_import', ?3, 0, '', 'parsed')",
+                params![source_file_id, source_label, source_sha],
+            )?;
+
+            // Insert question origin
+            tx.execute(
+                "INSERT INTO question_origins(id, question_id, source_file_id, original_number, source_locator, raw_snapshot)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    question_id,
+                    source_file_id,
+                    question.ordinal,
+                    question.raw_location,
+                    normalized_json,
+                ],
+            )?;
+
+            tx.execute(
+                "UPDATE import_candidates SET duplicate_of_question_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+                [candidate_id],
+            )?;
+
+            question_ids.push(question_id);
+        }
+
+        tx.execute(
+            "UPDATE import_jobs SET stage = 'completed', status = 'completed', progress = 100, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+            [job_id],
+        )?;
+        tx.commit()?;
+
+        Ok(question_ids)
+    }
+
+    fn get_candidates_for_job(&self, job_id: &str) -> AppResult<Vec<ImportCandidateDto>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id, import_job_id, ordinal, normalized_question_json, validation_json, decision, duplicate_of_question_id
+             FROM import_candidates WHERE import_job_id = ?1 ORDER BY ordinal",
+        )?;
+        let rows = stmt.query_map([job_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+
+        let mut candidates = Vec::new();
+        for row in rows {
+            let (id, import_job_id, ordinal, normalized_json, validation_json, decision, duplicate_of) = row?;
+            let question: RemoteQuestion = serde_json::from_str(&normalized_json)
+                .unwrap_or_else(|_| RemoteQuestion {
+                    remote_id: "corrupted".into(),
+                    source_id: "".into(),
+                    ordinal,
+                    question_type: "single_choice".into(),
+                    supported: false,
+                    stem: "数据损坏".into(),
+                    options: vec![],
+                    answer: None,
+                    answer_confidence: crate::platforms::AnswerConfidence::Missing,
+                    analysis: None,
+                    diagnostics: vec!["候选数据无法解析".into()],
+                    raw_location: "".into(),
+                });
+            let diagnostics: Vec<String> = validation_json
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default();
+            candidates.push(ImportCandidateDto {
+                id,
+                import_job_id,
+                ordinal,
+                remote_id: question.remote_id,
+                question_type: question.question_type,
+                supported: question.supported,
+                stem: question.stem,
+                options: question.options,
+                answer: question.answer,
+                answer_confidence: serde_json::to_string(&question.answer_confidence)
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_owned(),
+                analysis: question.analysis,
+                diagnostics,
+                decision,
+                duplicate_of_question_id: duplicate_of,
+            });
+        }
+        Ok(candidates)
+    }
 }
 
 fn validate_option_order(
@@ -1099,6 +1484,25 @@ fn type_label(question_type: &str) -> &'static str {
         "fill_blank" => "填空题",
         _ => "未知题型",
     }
+}
+
+fn compute_question_fingerprint(question: &RemoteQuestion) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(question.question_type.as_bytes());
+    hasher.update(b"|");
+    hasher.update(question.stem.trim().to_lowercase().as_bytes());
+    hasher.update(b"|");
+    let mut sorted_options: Vec<&str> = question.options.iter().map(|o| o.trim()).collect();
+    sorted_options.sort_unstable();
+    for opt in sorted_options {
+        hasher.update(opt.as_bytes());
+        hasher.update(b"\x00");
+    }
+    hasher.update(b"|");
+    if let Some(ref answer) = question.answer {
+        hasher.update(answer.trim().to_lowercase().as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 #[cfg(test)]

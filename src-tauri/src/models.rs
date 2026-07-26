@@ -363,3 +363,78 @@ pub struct DiscoverSelfTestsInput {
     pub class_id: String,
     pub cpi: String,
 }
+
+// ── Import job DTOs ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSourceInput {
+    pub id: String,
+    pub course_id: String,
+    pub class_id: String,
+    pub cpi: String,
+    pub remote_kind: String,
+    pub title: String,
+    pub question_count: Option<i64>,
+    pub remote_url_redacted: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateImportJobInput {
+    pub profile_id: String,
+    pub bank_id: String,
+    pub account_id: String,
+    pub provider: String,
+    pub sources: Vec<ImportSourceInput>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportJobDto {
+    pub id: String,
+    pub profile_id: String,
+    pub bank_id: String,
+    pub provider: Option<String>,
+    pub account_id: Option<String>,
+    pub stage: String,
+    pub status: String,
+    pub progress: i64,
+    pub retry_count: i64,
+    pub diagnostics: Option<Vec<String>>,
+    pub cancel_requested: bool,
+    pub candidates: Vec<ImportCandidateDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCandidateDto {
+    pub id: String,
+    pub import_job_id: String,
+    pub ordinal: i64,
+    pub remote_id: String,
+    pub question_type: String,
+    pub supported: bool,
+    pub stem: String,
+    pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub answer_confidence: String,
+    pub analysis: Option<String>,
+    pub diagnostics: Vec<String>,
+    pub decision: String,
+    pub duplicate_of_question_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCandidateDecisionsInput {
+    pub job_id: String,
+    pub decisions: Vec<CandidateDecisionInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateDecisionInput {
+    pub candidate_id: String,
+    pub decision: String,
+}

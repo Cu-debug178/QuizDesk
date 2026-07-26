@@ -1,9 +1,10 @@
 use std::sync::Mutex;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     db::Database,
+    imports::service,
     models::*,
     platforms::chaoxing::auth::AuthManager,
 };
@@ -192,4 +193,87 @@ pub fn discover_chaoxing_self_tests(
             remote_url_redacted: s.remote_url_redacted,
         })
         .collect())
+}
+
+// ── Import job commands ──
+
+#[tauri::command]
+pub fn create_import_job(
+    input: CreateImportJobInput,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    with_database(state, |database| database.create_import_job(&input))
+}
+
+#[tauri::command]
+pub fn run_import_pipeline(
+    app: AppHandle,
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取数据目录: {e}"))?;
+    let mut database = state
+        .database
+        .lock()
+        .map_err(|_| "数据库状态锁已损坏".to_owned())?;
+    service::run_pipeline(&mut database, &state.auth_manager, &job_id, &data_dir)
+}
+
+#[tauri::command]
+pub fn get_import_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    with_database(state, |database| database.get_import_job(&job_id))
+}
+
+#[tauri::command]
+pub fn list_import_jobs(
+    profile_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ImportJobDto>, String> {
+    with_database(state, |database| database.list_import_jobs(&profile_id))
+}
+
+#[tauri::command]
+pub fn update_candidate_decisions(
+    input: UpdateCandidateDecisionsInput,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    with_database(state, |database| {
+        database.update_candidate_decisions(&input.job_id, &input.decisions)?;
+        database.get_import_job(&input.job_id)
+    })
+}
+
+#[tauri::command]
+pub fn commit_import_job(
+    app: AppHandle,
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("无法获取数据目录: {e}"))?;
+    let mut database = state
+        .database
+        .lock()
+        .map_err(|_| "数据库状态锁已损坏".to_owned())?;
+    service::commit_import(&mut database, &job_id, &data_dir)
+}
+
+#[tauri::command]
+pub fn cancel_import_job(
+    job_id: String,
+    state: State<'_, AppState>,
+) -> Result<ImportJobDto, String> {
+    let mut database = state
+        .database
+        .lock()
+        .map_err(|_| "数据库状态锁已损坏".to_owned())?;
+    service::cancel_import(&mut database, &job_id)
 }

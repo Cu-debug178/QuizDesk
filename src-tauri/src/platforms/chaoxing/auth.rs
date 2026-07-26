@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use crate::models::PlatformAccountStatusDto;
 use crate::platforms::chaoxing::client::ChaoxingClient;
-use crate::platforms::{AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSource};
+use crate::platforms::{AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSnapshot, RemoteSource};
 
 const CHAOXING_LOGIN_URL: &str = "https://passport2.chaoxing.com/login";
 const CHAOXING_DOMAINS: &[&str] = &[
@@ -243,5 +243,14 @@ impl AuthManager {
             status: "disconnected".into(),
             last_authenticated_at: None,
         })
+    }
+
+    pub fn fetch_snapshot(
+        &self,
+        source: &RemoteSource,
+    ) -> Result<RemoteSnapshot, String> {
+        let state = self.state.lock().map_err(|_| "auth state poisoned".to_owned())?;
+        let result = tauri::async_runtime::block_on(state.client.fetch_snapshot(source));
+        result.map_err(|e| e.to_string())
     }
 }

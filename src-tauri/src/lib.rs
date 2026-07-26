@@ -55,6 +55,13 @@ pub fn run() {
             commands::discover_chaoxing_account,
             commands::discover_chaoxing_courses,
             commands::discover_chaoxing_self_tests,
+            commands::create_import_job,
+            commands::run_import_pipeline,
+            commands::get_import_job,
+            commands::list_import_jobs,
+            commands::update_candidate_decisions,
+            commands::commit_import_job,
+            commands::cancel_import_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

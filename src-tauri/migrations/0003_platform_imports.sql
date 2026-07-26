@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS import_candidates (
 CREATE INDEX IF NOT EXISTS idx_import_candidates_job ON import_candidates(import_job_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_import_candidates_ordinal ON import_candidates(import_job_id, ordinal);
 
+ALTER TABLE import_jobs ADD COLUMN profile_id TEXT;
+ALTER TABLE import_jobs ADD COLUMN bank_id TEXT;
 ALTER TABLE import_jobs ADD COLUMN provider TEXT;
 ALTER TABLE import_jobs ADD COLUMN account_id TEXT REFERENCES platform_accounts(id) ON DELETE SET NULL;
 ALTER TABLE import_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT 'queued';

@@ -123,7 +123,7 @@ impl ChaoxingClient {
     }
 
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn new_insecure(base_url: &str) -> Self {
+    pub fn new_insecure(_base_url: &str) -> Self {
         Self {
             http: Client::builder()
                 .https_only(false)
