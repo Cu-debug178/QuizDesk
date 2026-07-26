@@ -315,3 +315,21 @@ pub struct OverrideAttemptInput {
     pub attempt_id: String,
     pub is_correct: bool,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccountStatusDto {
+    pub id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub username_hint: Option<String>,
+    pub status: String,
+    pub last_authenticated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickLoginInput {
+    pub phone: String,
+    pub password: secrecy::SecretString,
+}

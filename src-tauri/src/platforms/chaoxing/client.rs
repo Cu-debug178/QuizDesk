@@ -8,13 +8,15 @@ use reqwest::{
     Client, StatusCode, Url,
 };
 use secrecy::{ExposeSecret, SecretString};
+use sha2::Digest;
 
-use crate::platforms::{PlatformError, RemoteSource, RemoteSnapshot};
+use crate::platforms::{AccountIdentity, PlatformError, Provider, RemoteSource, RemoteSnapshot};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_INTERVAL: Duration = Duration::from_millis(600);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const BASE_BACKOFF: Duration = Duration::from_millis(800);
+const CHAOXING_FANYA_LOGIN: &str = "https://passport2.chaoxing.com/fanyalogin";
 
 fn sanitize_url_for_log(url: &str) -> String {
     let parsed = Url::parse(url);
@@ -28,26 +30,30 @@ fn sanitize_url_for_log(url: &str) -> String {
         "uname", "name", "uid", "schoolid", "fid",
     ];
     {
-        let mut query = parsed.query_pairs_mut();
-        let redacted: Vec<_> = query
-            .map(|(key, _)| {
-                let lower = key.to_lowercase();
-                if sensitive_params.iter().any(|param| lower.contains(param)) {
-                    (key, "[redacted]".into())
-                } else {
-                    (key, key.to_string())
-                }
-            })
-            .collect();
-        query.clear();
-        for (key, value) in redacted {
-            query.append_pair(&key, &value);
+        let pairs: Vec<_> = parsed
+        .query_pairs()
+        .map(|(key, value)| {
+            let lower = key.to_lowercase();
+            let redacted = sensitive_params.iter().any(|param| lower.contains(param));
+            if redacted {
+                (key.to_string(), "REDACTED".to_string())
+            } else {
+                (key.to_string(), value.to_string())
+            }
+        })
+        .collect();
+    parsed.query_pairs_mut().clear();
+    {
+        let mut serializer = parsed.query_pairs_mut();
+        for (key, value) in &pairs {
+            serializer.append_pair(key, value);
         }
+    }
     }
     parsed.to_string()
 }
 
-fn classify_status(url: &str, status: StatusCode, body: &str) -> PlatformError {
+fn classify_status(_url: &str, status: StatusCode, body: &str) -> PlatformError {
     match status {
         StatusCode::TOO_MANY_REQUESTS => {
             PlatformError::RateLimited("HTTP 429".into())
@@ -89,6 +95,7 @@ pub struct ChaoxingClient {
     min_interval: Duration,
     retry_backoff: Duration,
     max_retries: u32,
+    session_cookies: Mutex<Option<String>>,
 }
 
 impl ChaoxingClient {
@@ -104,6 +111,7 @@ impl ChaoxingClient {
             min_interval: MIN_INTERVAL,
             retry_backoff: BASE_BACKOFF,
             max_retries: 3,
+            session_cookies: Mutex::new(None),
         }
     }
 
@@ -120,16 +128,25 @@ impl ChaoxingClient {
             min_interval: Duration::from_millis(0),
             retry_backoff: Duration::from_millis(10),
             max_retries: 0,
+            session_cookies: Mutex::new(None),
         }
     }
 
     pub fn set_session_cookies(
         &mut self,
-        _cookies: &[String],
+        cookies: &[String],
     ) {
-        // Session cookies are stored in reqwest's cookie store via the
-        // WebView login flow. This method signature is reserved for
-        // explicit cookie injection in Task 4.
+        let joined = cookies.join("; ");
+        *self.session_cookies.lock().unwrap() = Some(joined);
+    }
+
+    fn apply_cookie_header(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let cookies = self.session_cookies.lock().unwrap();
+        if let Some(ref cookie_str) = *cookies {
+            request.header("Cookie", cookie_str.as_str())
+        } else {
+            request
+        }
     }
 
     async fn throttle(&self) {
@@ -157,8 +174,7 @@ impl ChaoxingClient {
             }
 
             let response = self
-                .http
-                .get(url)
+                .apply_cookie_header(self.http.get(url))
                 .send()
                 .await
                 .map_err(|error| PlatformError::Network(error.to_string()))?;
@@ -241,8 +257,7 @@ impl ChaoxingClient {
         self.throttle().await;
 
         let response = self
-            .http
-            .post(url)
+            .apply_cookie_header(self.http.post(url))
             .form(&form.iter().map(|&(k, v)| (k, v)).collect::<Vec<_>>())
             .send()
             .await
@@ -276,6 +291,82 @@ impl ChaoxingClient {
             fetched_at: chrono::Utc::now().to_rfc3339(),
         })
     }
+
+    pub async fn quick_login(
+        &self,
+        phone: &str,
+        password: SecretString,
+    ) -> Result<AccountIdentity, PlatformError> {
+        self.quick_login_to(CHAOXING_FANYA_LOGIN, phone, password)
+            .await
+    }
+
+    pub async fn quick_login_to(
+        &self,
+        url: &str,
+        phone: &str,
+        password: SecretString,
+    ) -> Result<AccountIdentity, PlatformError> {
+        log::info!("quick_login: phone={}", phone);
+        self.throttle().await;
+
+        let response = self
+            .http
+            .post(url)
+            .form(&[
+                ("uname", phone),
+                ("password", password.expose_secret()),
+                ("fanya", "fanya"),
+            ])
+            .send()
+            .await
+            .map_err(|error| PlatformError::Network(error.to_string()))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| PlatformError::Network(error.to_string()))?;
+
+        if !status.is_success() {
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(PlatformError::PermissionDenied);
+            }
+            return Err(classify_status(url, status, &body));
+        }
+
+        let lower = body.to_lowercase();
+        if lower.contains("验证码") || lower.contains("captcha") || lower.contains("verification") {
+            return Err(PlatformError::InteractiveLoginRequired);
+        }
+        if lower.contains("sso") || lower.contains("统一认证") {
+            return Err(PlatformError::InteractiveLoginRequired);
+        }
+        if lower.contains("密码错误")
+            || lower.contains("账号不存在")
+            || lower.contains("账号或密码")
+        {
+            return Err(PlatformError::PermissionDenied);
+        }
+        if !lower.contains("success")
+            && !lower.contains("true")
+            && !lower.contains("登录成功")
+            && !lower.contains("passport")
+        {
+            return Err(PlatformError::StructureChanged(
+                "登录响应格式未知，请使用官方登录窗口".into(),
+            ));
+        }
+
+        let account = AccountIdentity {
+            provider: Provider::Chaoxing,
+            display_name: format!("学习通用户 {}", phone),
+            username_hint: Some(phone.chars().rev().take(4).collect::<String>().chars().rev().collect()),
+            school_name: None,
+        };
+
+        Ok(account)
+    }
 }
 
 #[cfg(test)]
@@ -289,7 +380,7 @@ mod tests {
         );
         assert!(!result.contains("secret123"));
         assert!(!result.contains("13800138000"));
-        assert!(result.contains("[redacted]"));
+        assert!(result.contains("REDACTED"));
         assert!(result.contains("user=test"));
     }
 
@@ -346,5 +437,112 @@ mod tests {
         headers.insert(RETRY_AFTER, "120".parse().unwrap());
         let duration = parse_retry_after(&headers);
         assert_eq!(duration, Some(Duration::from_secs(120)));
+    }
+}
+
+#[cfg(test)]
+mod quick_login_tests {
+    use super::*;
+    use secrecy::SecretString;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn quick_login_success() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"status\":true,\"msg\":\"登录成功\"}"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(result.is_ok());
+        let account = result.unwrap();
+        assert_eq!(account.provider, Provider::Chaoxing);
+        assert!(account.display_name.contains("13800138000"));
+    }
+
+    #[tokio::test]
+    async fn quick_login_detects_captcha() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("需要输入验证码"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(matches!(result, Err(PlatformError::InteractiveLoginRequired)));
+    }
+
+    #[tokio::test]
+    async fn quick_login_detects_sso() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("请通过统一认证登录"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(matches!(result, Err(PlatformError::InteractiveLoginRequired)));
+    }
+
+    #[tokio::test]
+    async fn quick_login_detects_wrong_password() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("密码错误"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("wrong-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(matches!(result, Err(PlatformError::PermissionDenied)));
+    }
+
+    #[tokio::test]
+    async fn quick_login_detects_unknown_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/fanyalogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>unknown page</html>"))
+            .mount(&server)
+            .await;
+
+        let client = ChaoxingClient::new_insecure(&server.uri());
+        let url = format!("{}/fanyalogin", server.uri());
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client.quick_login_to(&url, "13800138000", password).await;
+        assert!(matches!(result, Err(PlatformError::StructureChanged(_))));
+    }
+
+    #[tokio::test]
+    async fn quick_login_handles_network_error() {
+        let client = ChaoxingClient::new_insecure("http://127.0.0.1");
+        let password = SecretString::from("test-password".to_owned());
+
+        let result = client
+            .quick_login_to("http://127.0.0.1:59999/fanyalogin", "13800138000", password)
+            .await;
+        assert!(matches!(result, Err(PlatformError::Network(_))));
     }
 }

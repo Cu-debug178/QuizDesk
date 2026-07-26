@@ -1,11 +1,16 @@
 use std::sync::Mutex;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
-use crate::{db::Database, models::*};
+use crate::{
+    db::Database,
+    models::*,
+    platforms::chaoxing::auth::AuthManager,
+};
 
 pub struct AppState {
     pub database: Mutex<Database>,
+    pub auth_manager: AuthManager,
 }
 
 fn with_database<T>(
@@ -100,4 +105,42 @@ pub fn set_progress_status(
     with_database(state, |database| {
         database.set_progress_status(&profile_id, &question_id, &status)
     })
+}
+
+#[tauri::command]
+pub fn open_chaoxing_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.auth_manager.open_login(&app)
+}
+
+#[tauri::command]
+pub fn complete_chaoxing_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PlatformAccountStatusDto, String> {
+    state.auth_manager.complete_login(&app)
+}
+
+#[tauri::command]
+pub fn get_platform_account_status(
+    state: State<'_, AppState>,
+) -> Result<PlatformAccountStatusDto, String> {
+    state.auth_manager.get_status()
+}
+
+#[tauri::command]
+pub fn disconnect_platform_account(
+    state: State<'_, AppState>,
+) -> Result<PlatformAccountStatusDto, String> {
+    state.auth_manager.disconnect()
+}
+
+#[tauri::command]
+pub fn quick_chaoxing_login(
+    input: QuickLoginInput,
+    state: State<'_, AppState>,
+) -> Result<PlatformAccountStatusDto, String> {
+    state.auth_manager.quick_login(&input.phone, input.password)
 }

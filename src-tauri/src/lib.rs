@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use commands::AppState;
 use db::Database;
+use platforms::chaoxing::auth::AuthManager;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -31,6 +32,7 @@ pub fn run() {
             )?;
             app.manage(AppState {
                 database: Mutex::new(database),
+                auth_manager: AuthManager::new(),
             });
             Ok(())
         })
@@ -45,6 +47,11 @@ pub fn run() {
             commands::submit_attempt,
             commands::override_attempt,
             commands::set_progress_status,
+            commands::open_chaoxing_login,
+            commands::complete_chaoxing_login,
+            commands::get_platform_account_status,
+            commands::disconnect_platform_account,
+            commands::quick_chaoxing_login,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

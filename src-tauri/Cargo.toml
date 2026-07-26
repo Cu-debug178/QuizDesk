@@ -21,7 +21,7 @@ tauri-build = { version = "2.6.3", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.11.3", features = [] }
+tauri = { version = "2.11.3", features = ["unstable"] }
 tauri-plugin-log = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -33,6 +33,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 url = "2"
 scraper = "0.23"
 secrecy = { version = "0.10", features = ["serde"] }
+tokio = { version = "1", features = ["time"] }
+
+[features]
+test-utils = []
 
 [dev-dependencies]
 wiremock = "0.6"
