@@ -9,12 +9,9 @@ import ResizableSplitPane from '../features/quiz/ResizableSplitPane.vue'
 import SessionReport from '../features/quiz/SessionReport.vue'
 import { canonicalKeyAt } from '../features/quiz/optionPresentation'
 import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
-import {
-  defaultKeyBindings,
-  isActionId,
-} from '../features/shortcuts/actionRegistry'
 import type { ActionId } from '../features/shortcuts/actionRegistry'
 import { installKeyboardDispatcher } from '../features/shortcuts/keyboardDispatcher'
+import { useResolvedBindings } from '../features/shortcuts/useResolvedBindings'
 import { usePreferencesStore } from '../stores/preferences'
 import { useQuizStore } from '../stores/quiz'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -27,6 +24,8 @@ const quiz = useQuizStore()
 const composerOpen = ref(false)
 const composer = ref<InstanceType<typeof QuizComposerDrawer> | null>(null)
 const composerButton = ref<HTMLElement | null>(null)
+const splitPane = ref<InstanceType<typeof ResizableSplitPane> | null>(null)
+const statsOverlayOpen = computed(() => splitPane.value?.overlayOpen ?? false)
 let removeKeyboardDispatcher: (() => void) | undefined
 
 const bank = computed(() => workspace.bankById.get(quiz.sessionBankId) ?? null)
@@ -45,12 +44,7 @@ const mastery = computed(() => {
   return counts
 })
 
-const resolvedBindings = computed(() => {
-  const overrides = Object.fromEntries(
-    Object.entries(preferences.draft.keyBindings).filter(([actionId]) => isActionId(actionId)),
-  ) as Partial<Record<ActionId, string[]>>
-  return { ...defaultKeyBindings, ...overrides }
-})
+const resolvedBindings = useResolvedBindings()
 
 function shortcutHint(actionId: ActionId) {
   return resolvedBindings.value[actionId]?.[0] ?? ''
@@ -120,9 +114,6 @@ function dispatchAction(actionId: ActionId) {
     case 'quiz.composer.open':
       openComposer()
       break
-    case 'search.focus':
-    case 'commands.toggle':
-      break
   }
 }
 
@@ -130,28 +121,51 @@ function leaveQuiz() {
   void router.push(subject.value ? `/subjects/${subject.value.id}` : '/subjects')
 }
 
-onMounted(() => {
-  const routeSessionId = String(route.params.sessionId ?? '')
-  if (quiz.sessionId !== routeSessionId) {
+// 用 watch 而不是只在 onMounted 里检查一次：/quiz/:sessionId 之间跳转
+// （浏览器前进后退、过期深链）会复用同一个组件实例，必须重新校验。
+watch(
+  () => route.params.sessionId,
+  (raw) => {
+    // 离开 /quiz 路由时参数变 undefined，此时组件即将卸载，不要误判重定向。
+    if (raw === undefined) return
+    const routeSessionId = String(raw)
+    if (quiz.sessionId === routeSessionId) return
     const restored = quiz.restoreActiveSession()
     if (!restored || quiz.sessionId !== routeSessionId) {
       void router.replace('/subjects')
-      return
     }
-  }
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
   removeKeyboardDispatcher = installKeyboardDispatcher({
-    getContext: () => composerOpen.value ? 'overlay' : quiz.revealed ? 'quiz-revealed' : 'quiz-answering',
+    getContext: () =>
+      composerOpen.value || statsOverlayOpen.value
+        ? 'overlay'
+        : quiz.revealed
+          ? 'quiz-revealed'
+          : 'quiz-answering',
     getBindings: () => resolvedBindings.value,
     dispatch: dispatchAction,
     closeTopOverlay: () => {
-      if (!composerOpen.value) return false
-      closeComposer()
-      return true
+      if (composerOpen.value) {
+        closeComposer()
+        return true
+      }
+      if (statsOverlayOpen.value) {
+        preferences.setStatsVisible(false)
+        return true
+      }
+      return false
     },
   })
 })
 
-onBeforeUnmount(() => removeKeyboardDispatcher?.())
+onBeforeUnmount(() => {
+  removeKeyboardDispatcher?.()
+  quiz.cancelPendingAdvance()
+})
 
 watch(() => quiz.currentQuestion?.id, async () => {
   await nextTick()
@@ -170,10 +184,11 @@ watch(() => quiz.currentQuestion?.id, async () => {
       </div>
       <div class="quiz-profile">{{ workspace.activeProfile?.name }}</div>
       <div class="quiz-toolbar-actions">
-        <button type="button" :aria-pressed="preferences.draft.statsVisible" @click="preferences.setStatsVisible(!preferences.draft.statsVisible)">
+        <!-- aria-label/title 不能省：窄屏样式会隐藏 span 文本，图标又是 aria-hidden -->
+        <button type="button" aria-label="统计" title="统计" :aria-pressed="preferences.draft.statsVisible" @click="preferences.setStatsVisible(!preferences.draft.statsVisible)">
           <BarChart3 :size="16" aria-hidden="true" /><span>统计</span><kbd v-if="shortcutHint('quiz.stats.toggle')">{{ shortcutHint('quiz.stats.toggle') }}</kbd>
         </button>
-        <button ref="composerButton" type="button" @click="openComposer($event)">
+        <button ref="composerButton" type="button" aria-label="自定义组题" title="自定义组题" @click="openComposer($event)">
           <ListFilter :size="16" aria-hidden="true" /><span>自定义组题</span><kbd v-if="shortcutHint('quiz.composer.open')">{{ shortcutHint('quiz.composer.open') }}</kbd>
         </button>
       </div>
@@ -182,6 +197,7 @@ watch(() => quiz.currentQuestion?.id, async () => {
     <p v-if="quiz.error" class="quiz-error" role="alert">{{ quiz.error }}</p>
 
     <ResizableSplitPane
+      ref="splitPane"
       :ratio="preferences.draft.statsRatio"
       :visible="preferences.draft.statsVisible"
       @update:ratio="preferences.setStatsRatio"

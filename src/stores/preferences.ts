@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
+import { toErrorMessage } from '../utils/errors'
 import type { ProfilePreferences } from '../types/app'
 
 const defaultPreferences = (): ProfilePreferences => ({
@@ -87,7 +88,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
           if (profileId.value === targetProfileId) persisted.value = clonePreferences(saved)
         }
       } catch (cause) {
-        error.value = cause instanceof Error ? cause.message : String(cause)
+        error.value = toErrorMessage(cause)
         throw cause
       } finally {
         saving.value = false

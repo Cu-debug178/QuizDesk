@@ -162,6 +162,39 @@ function findActiveSession(sessionId: string) {
   return entry
 }
 
+// 浏览器预览的固定演示任务。抽成无参帮助函数，免得各个 mock 方法
+// 都拿 `{} as CreateImportJobInput` 这种假输入去凑签名。
+function mockImportJob(): ImportJobDto {
+  const mockCandidates: ImportCandidateDto[] = [
+    {
+      id: 'candidate-1', importJobId: 'job-mock', ordinal: 0, remoteId: 'q-1',
+      questionType: 'single_choice', supported: true, stem: '中国的首都是哪里？',
+      options: ['北京', '上海', '广州', '深圳'], answer: 'A', answerConfidence: 'official',
+      analysis: '北京是中华人民共和国的首都。', diagnostics: [], decision: 'pending',
+      duplicateOfQuestionId: null,
+    },
+    {
+      id: 'candidate-2', importJobId: 'job-mock', ordinal: 1, remoteId: 'q-2',
+      questionType: 'multiple_choice', supported: true, stem: '以下哪些是哺乳动物？',
+      options: ['狗', '猫', '蛇', '鲸鱼'], answer: 'ABD', answerConfidence: 'official',
+      analysis: '蛇是爬行动物，不是哺乳动物。', diagnostics: [], decision: 'pending',
+      duplicateOfQuestionId: null,
+    },
+    {
+      id: 'candidate-3', importJobId: 'job-mock', ordinal: 2, remoteId: 'q-3',
+      questionType: 'true_false', supported: true, stem: '太阳从西边升起。',
+      options: ['对', '错'], answer: 'B', answerConfidence: 'official',
+      analysis: null, diagnostics: [], decision: 'pending', duplicateOfQuestionId: null,
+    },
+  ]
+  return {
+    id: 'job-mock', profileId: state.activeProfileId, bankId: 'bank-java',
+    provider: 'chaoxing', accountId: 'chaoxing-mock',
+    stage: 'review', status: 'idle', progress: 100, retryCount: 0,
+    diagnostics: null, cancelRequested: false, candidates: mockCandidates,
+  }
+}
+
 export const browserService = {
   async bootstrap(): Promise<Bootstrap> {
     const questions = currentQuestions()
@@ -359,60 +392,33 @@ export const browserService = {
   // ── Import mock methods ──
 
   async createImportJob(_input: CreateImportJobInput): Promise<ImportJobDto> {
-    const mockCandidates: ImportCandidateDto[] = [
-      {
-        id: 'candidate-1', importJobId: 'job-mock', ordinal: 0, remoteId: 'q-1',
-        questionType: 'single_choice', supported: true, stem: '中国的首都是哪里？',
-        options: ['北京', '上海', '广州', '深圳'], answer: 'A', answerConfidence: 'official',
-        analysis: '北京是中华人民共和国的首都。', diagnostics: [], decision: 'pending',
-        duplicateOfQuestionId: null,
-      },
-      {
-        id: 'candidate-2', importJobId: 'job-mock', ordinal: 1, remoteId: 'q-2',
-        questionType: 'multiple_choice', supported: true, stem: '以下哪些是哺乳动物？',
-        options: ['狗', '猫', '蛇', '鲸鱼'], answer: 'ABD', answerConfidence: 'official',
-        analysis: '蛇是爬行动物，不是哺乳动物。', diagnostics: [], decision: 'pending',
-        duplicateOfQuestionId: null,
-      },
-      {
-        id: 'candidate-3', importJobId: 'job-mock', ordinal: 2, remoteId: 'q-3',
-        questionType: 'true_false', supported: true, stem: '太阳从西边升起。',
-        options: ['对', '错'], answer: 'B', answerConfidence: 'official',
-        analysis: null, diagnostics: [], decision: 'pending', duplicateOfQuestionId: null,
-      },
-    ]
-    return {
-      id: 'job-mock', profileId: state.activeProfileId, bankId: 'bank-java',
-      provider: 'chaoxing', accountId: 'chaoxing-mock',
-      stage: 'review', status: 'idle', progress: 100, retryCount: 0,
-      diagnostics: null, cancelRequested: false, candidates: mockCandidates,
-    }
+    return mockImportJob()
   },
 
   async runImportPipeline(_jobId: string): Promise<ImportJobDto> {
-    return this.createImportJob({} as CreateImportJobInput)
+    return mockImportJob()
   },
 
   async getImportJob(_jobId: string): Promise<ImportJobDto> {
-    return this.createImportJob({} as CreateImportJobInput)
+    return mockImportJob()
   },
 
   async listImportJobs(_profileId: string): Promise<ImportJobDto[]> {
-    return [await this.createImportJob({} as CreateImportJobInput)]
+    return [mockImportJob()]
   },
 
   async updateCandidateDecisions(_input: UpdateCandidateDecisionsInput): Promise<ImportJobDto> {
-    const job = await this.createImportJob({} as CreateImportJobInput)
+    const job = mockImportJob()
     return { ...job, candidates: job.candidates.map((c) => ({ ...c, decision: 'accepted' })) }
   },
 
   async commitImportJob(_jobId: string): Promise<ImportJobDto> {
-    const job = await this.createImportJob({} as CreateImportJobInput)
+    const job = mockImportJob()
     return { ...job, stage: 'completed', status: 'idle' }
   },
 
   async cancelImportJob(_jobId: string): Promise<ImportJobDto> {
-    const job = await this.createImportJob({} as CreateImportJobInput)
+    const job = mockImportJob()
     return { ...job, stage: 'cancelled', status: 'idle', cancelRequested: true }
   },
 

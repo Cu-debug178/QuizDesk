@@ -4,9 +4,8 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, FileText, Layers3 } from 'lucide-vue-next'
 import QuizComposerDrawer from '../features/quiz/QuizComposerDrawer.vue'
 import type { QuizComposerCriteria } from '../features/quiz/questionFilter'
-import { defaultKeyBindings, isActionId } from '../features/shortcuts/actionRegistry'
-import type { ActionId } from '../features/shortcuts/actionRegistry'
 import { installKeyboardDispatcher } from '../features/shortcuts/keyboardDispatcher'
+import { useResolvedBindings } from '../features/shortcuts/useResolvedBindings'
 import { usePreferencesStore } from '../stores/preferences'
 import { useQuizStore } from '../stores/quiz'
 import { useWorkspaceStore } from '../stores/workspace'
@@ -61,17 +60,12 @@ async function startComposer(criteria: QuizComposerCriteria) {
   }
 }
 
-function resolvedBindings() {
-  const overrides = Object.fromEntries(
-    Object.entries(preferences.draft.keyBindings).filter(([actionId]) => isActionId(actionId)),
-  ) as Partial<Record<ActionId, string[]>>
-  return { ...defaultKeyBindings, ...overrides }
-}
+const resolvedBindings = useResolvedBindings()
 
 onMounted(() => {
   removeKeyboardDispatcher = installKeyboardDispatcher({
     getContext: () => composerOpen.value ? 'overlay' : 'global',
-    getBindings: resolvedBindings,
+    getBindings: () => resolvedBindings.value,
     dispatch: (actionId) => {
       if (actionId === 'quiz.composer.open' && banks.value[0]) openComposer(banks.value[0].id)
     },

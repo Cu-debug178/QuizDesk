@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,6 +39,19 @@ const emit = defineEmits<{
   status: [status: ProgressStatus]
 }>()
 
+const answerPanel = ref<HTMLElement | null>(null)
+
+// 键盘流答题时选项常在视口外：回答判定后把结果面板滚进来，
+// 否则按下选项键后画面毫无反馈，用户不知道答对与否。
+watch(
+  () => props.revealed,
+  async (revealed) => {
+    if (!revealed) return
+    await nextTick()
+    answerPanel.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  },
+)
+
 function shortcutHint(actionId: ActionId) {
   return props.keyBindings[actionId]?.[0] ?? ''
 }
@@ -49,7 +63,7 @@ function shortcutHint(actionId: ActionId) {
       <span :style="{ width: `${Math.round(((position + 1) / total) * 100)}%` }"></span>
     </div>
 
-    <article class="question-sheet" aria-live="polite">
+    <article class="question-sheet">
       <header class="question-meta-row">
         <div class="question-tags">
           <span>{{ question.source }}</span>
@@ -90,8 +104,12 @@ function shortcutHint(actionId: ActionId) {
         </button>
       </div>
 
-      <section v-if="revealed" :class="['focus-answer-panel', result === true ? 'correct' : result === false ? 'wrong' : 'pending']">
-        <div class="answer-state">
+      <section
+        v-if="revealed"
+        ref="answerPanel"
+        :class="['focus-answer-panel', result === true ? 'correct' : result === false ? 'wrong' : 'pending']"
+      >
+        <div class="answer-state" role="status">
           <CheckCircle2 v-if="result === true" :size="20" aria-hidden="true" />
           <XCircle v-else-if="result === false" :size="20" aria-hidden="true" />
           <CircleHelp v-else :size="20" aria-hidden="true" />
@@ -110,7 +128,7 @@ function shortcutHint(actionId: ActionId) {
     </article>
 
     <footer class="question-action-bar">
-      <div class="progress-actions" aria-label="学习状态">
+      <div class="progress-actions" role="group" aria-label="学习状态">
         <button type="button" :aria-pressed="question.progress.status === 'mastered'" @click="emit('status', 'mastered')">掌握 <kbd v-if="shortcutHint('progress.mastered')">{{ shortcutHint('progress.mastered') }}</kbd></button>
         <button type="button" :aria-pressed="question.progress.status === 'weak'" @click="emit('status', 'weak')">不熟 <kbd v-if="shortcutHint('progress.weak')">{{ shortcutHint('progress.weak') }}</kbd></button>
         <button type="button" :aria-pressed="question.progress.status === 'mistake'" @click="emit('status', 'mistake')">错题 <kbd v-if="shortcutHint('progress.mistake')">{{ shortcutHint('progress.mistake') }}</kbd></button>

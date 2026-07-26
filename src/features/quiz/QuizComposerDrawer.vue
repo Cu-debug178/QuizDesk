@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Check, Play, Search, X } from 'lucide-vue-next'
 import type { Question, QuizMode, SourceSummary } from '../../types/app'
-import { filterQuestions } from './questionFilter'
+import { filterQuestions, questionHaystack } from './questionFilter'
 import type { QuizComposerCriteria } from './questionFilter'
 
 const props = defineProps<{
@@ -36,13 +36,16 @@ const filteredSources = computed(() => {
   return availableSources.value.filter((source) => source.originalName.toLocaleLowerCase().includes(needle))
 })
 const typeLabels = computed(() => [...new Set(props.questions.map(({ typeLabel }) => typeLabel))])
+// 检索文本只随题库变化重建一次；否则每敲一个字都要为全部题目
+// 重新拼接选项文本并 toLowerCase 一遍。
+const haystacks = computed(() => new Map(props.questions.map((q) => [q.id, questionHaystack(q)])))
 const matchingCount = computed(() => filterQuestions(props.questions, {
   bankId: props.bankId,
   sourceFileIds: selectedSourceIds.value,
   typeLabels: selectedTypeLabels.value,
   keyword: keyword.value,
   mode: mode.value,
-}).length)
+}, haystacks.value).length)
 const canStart = computed(() => selectedSourceIds.value.length > 0 && matchingCount.value > 0)
 const sourceMessage = computed(() => {
   if (!selectedSourceIds.value.length) return '至少选择一个来源'
@@ -184,7 +187,7 @@ defineExpose({ rememberTrigger })
             <div class="composer-section-heading">
               <div><span class="page-kicker">细化</span><h3 id="composer-filters-title">题型与关键词</h3></div>
             </div>
-            <div class="mode-segment" aria-label="刷题模式">
+            <div class="mode-segment" role="group" aria-label="刷题模式">
               <button v-for="item in [['quiz', '测验'], ['study', '学习'], ['mistakes', '错题']] as const" :key="item[0]" type="button" :aria-pressed="mode === item[0]" :class="{ active: mode === item[0] }" @click="mode = item[0]">
                 {{ item[1] }}
               </button>

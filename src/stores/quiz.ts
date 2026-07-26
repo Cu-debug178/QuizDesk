@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
+import { toErrorMessage } from '../utils/errors'
 import type {
   AttemptResult,
   ProgressStatus,
@@ -42,6 +43,7 @@ export const useQuizStore = defineStore('quiz', () => {
   const error = ref('')
   const questionStartedAt = ref(Date.now())
   let questionVersion = 0
+  let advanceTimer: number | undefined
 
   const quizQuestions = computed(() => questionIds.value
     .map((id) => workspace.questionById.get(id))
@@ -73,8 +75,21 @@ export const useQuizStore = defineStore('quiz', () => {
   })
   const recentAttempts = computed(() => sessionAttempts.value.slice(-10))
 
+  /**
+   * 取消排队中的自动跳题。离开答题页时必须调用：
+   * 否则答对后 420ms 的定时器会在页面已经卸载后继续推进 currentIndex、
+   * 向后端写入位置——用户看不到的状态变更。
+   */
+  function cancelPendingAdvance() {
+    if (advanceTimer !== undefined) {
+      window.clearTimeout(advanceTimer)
+      advanceTimer = undefined
+    }
+  }
+
   function resetQuestion() {
     questionVersion += 1
+    cancelPendingAdvance()
     selected.value = []
     textAnswer.value = ''
     result.value = null
@@ -175,7 +190,7 @@ export const useQuizStore = defineStore('quiz', () => {
         const confirmed = window.confirm('当前档案有未完成场次，放弃它并开始新的一组吗？')
         if (confirmed) return startQuiz(criteria, true)
       }
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
       throw cause
     }
   }
@@ -242,12 +257,14 @@ export const useQuizStore = defineStore('quiz', () => {
       revealed.value = true
       if (response.isCorrect === true && manualCorrect === undefined) {
         const scheduledVersion = questionVersion
-        window.setTimeout(() => {
+        cancelPendingAdvance()
+        advanceTimer = window.setTimeout(() => {
+          advanceTimer = undefined
           if (questionVersion === scheduledVersion && currentQuestion.value?.id === question.id) void next()
         }, 420)
       }
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
     } finally {
       submitting.value = false
     }
@@ -262,7 +279,7 @@ export const useQuizStore = defineStore('quiz', () => {
       const session = workspace.activeSession
       if (session?.id === sessionId.value) session.currentPosition = position
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
     }
   }
 
@@ -287,7 +304,7 @@ export const useQuizStore = defineStore('quiz', () => {
       sessionReport.value = await appService.finishSession(sessionId.value, workspace.activeProfileId)
       workspace.setActiveSession(null)
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
     } finally {
       submitting.value = false
     }
@@ -303,7 +320,7 @@ export const useQuizStore = defineStore('quiz', () => {
     try {
       question.progress = await appService.setProgressStatus(workspace.activeProfileId, question.id, status)
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
     }
   }
 
@@ -355,5 +372,6 @@ export const useQuizStore = defineStore('quiz', () => {
     reveal,
     setStatus,
     clearSession,
+    cancelPendingAdvance,
   }
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { AlertCircle, CheckCircle, Loader, XCircle } from 'lucide-vue-next'
 import type { ImportJobDto } from '../../types/app'
+import { providerLabel, stageLabel } from './importPresentation'
 
 defineProps<{
   jobs: ImportJobDto[]
@@ -10,23 +11,6 @@ defineProps<{
 defineEmits<{
   select: [jobId: string]
 }>()
-
-function stageLabel(stage: string) {
-  const map: Record<string, string> = {
-    queued: '排队中',
-    authenticating: '登录中',
-    discovering: '发现来源',
-    fetching: '获取数据',
-    parsing: '解析题目',
-    review: '等待审核',
-    importing: '导入中',
-    completed: '已完成',
-    failed: '失败',
-    cancelling: '取消中',
-    cancelled: '已取消',
-  }
-  return map[stage] ?? stage
-}
 
 function statusIcon(stage: string) {
   if (stage === 'completed') return CheckCircle
@@ -55,22 +39,20 @@ function questionCount(job: ImportJobDto) {
       暂无导入任务
     </div>
 
-    <div v-else class="job-list" role="list">
-      <div
-        v-for="job in jobs"
-        :key="job.id"
-        class="job-card"
-        :class="statusClass(job.stage)"
-        role="listitem"
-        tabindex="0"
-        @click="$emit('select', job.id)"
-        @keydown.enter="$emit('select', job.id)"
-        @keydown.space.prevent="$emit('select', job.id)"
-      >
+    <ul v-else class="job-list">
+      <!-- 真按钮而不是带 tabindex 的 div：listitem 不是可交互角色，
+           读屏器会把整卡当纯文本，Enter/Space 语义也要自己补。 -->
+      <li v-for="job in jobs" :key="job.id">
+        <button
+          type="button"
+          class="job-card"
+          :class="statusClass(job.stage)"
+          @click="$emit('select', job.id)"
+        >
         <div class="job-header">
           <component :is="statusIcon(job.stage)" :size="18" aria-hidden="true" />
           <span class="job-stage">{{ stageLabel(job.stage) }}</span>
-          <span class="job-provider">{{ job.provider ?? 'chaoxing' }}</span>
+          <span class="job-provider">{{ providerLabel(job.provider) }}</span>
         </div>
 
         <div class="job-meta">
@@ -88,8 +70,9 @@ function questionCount(job: ImportJobDto) {
           </div>
           <span class="progress-text">{{ job.progress }}%</span>
         </div>
-      </div>
-    </div>
+        </button>
+      </li>
+    </ul>
   </div>
 </template>
 
@@ -103,26 +86,33 @@ function questionCount(job: ImportJobDto) {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .job-card {
-  border: 1px solid var(--border-color, #e0e0e0);
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 14px;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
 
-.job-card:hover,
-.job-card:focus-visible {
-  border-color: var(--accent-color, #1976d2);
-  outline: none;
+.job-card:hover {
+  border-color: var(--green);
 }
 
-.job-card.job-completed { border-left: 3px solid #2e7d32; }
-.job-card.job-failed { border-left: 3px solid #c62828; }
-.job-card.job-review { border-left: 3px solid #e65100; }
-.job-card.job-active { border-left: 3px solid #1976d2; }
+.job-card.job-completed { border-left: 3px solid var(--green); }
+.job-card.job-failed { border-left: 3px solid var(--coral); }
+.job-card.job-review { border-left: 3px solid var(--amber); }
+.job-card.job-active { border-left: 3px solid var(--blue); }
 
 .job-header {
   display: flex;
@@ -138,7 +128,7 @@ function questionCount(job: ImportJobDto) {
 
 .job-provider {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--muted);
   margin-left: auto;
 }
 
@@ -146,14 +136,14 @@ function questionCount(job: ImportJobDto) {
   display: flex;
   gap: 16px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--muted);
   margin-bottom: 8px;
 }
 
 .job-diagnostics {
   font-size: 12px;
-  color: #c62828;
-  background: #fef5f5;
+  color: var(--coral);
+  background: var(--coral-soft);
   padding: 6px 10px;
   border-radius: 4px;
   margin-bottom: 8px;
@@ -168,34 +158,34 @@ function questionCount(job: ImportJobDto) {
 .progress-bar {
   flex: 1;
   height: 6px;
-  background: #f3f4f6;
+  background: var(--green-soft);
   border-radius: 3px;
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-  background: var(--accent-color, #1976d2);
+  background: var(--green);
   border-radius: 3px;
   transition: width 0.3s;
 }
 
 .progress-text {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--muted);
   min-width: 36px;
 }
 
 .loading {
   text-align: center;
   padding: 20px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .empty-state {
   text-align: center;
   padding: 40px 20px;
-  color: #6b7280;
+  color: var(--muted);
   font-size: 15px;
 }
 </style>

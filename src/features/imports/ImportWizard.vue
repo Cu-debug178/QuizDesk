@@ -3,7 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { BookOpen, Check, FileText, LogOut, RefreshCw } from 'lucide-vue-next'
 import { usePlatformStore } from '../../stores/platform'
 import { useWorkspaceStore } from '../../stores/workspace'
-import type { RemoteCourse, RemoteSource } from '../../types/app'
+import type { RemoteCourse } from '../../types/app'
+import { sourceKindLabel } from './importPresentation'
 
 const emit = defineEmits<{
   created: [jobId: string]
@@ -31,14 +32,6 @@ onMounted(async () => {
   }
 })
 
-function kindLabel(kind: RemoteSource['remoteKind']) {
-  const map: Record<string, string> = {
-    self_test: '自测',
-    completed_assignment: '作业',
-    published_exam: '考试',
-  }
-  return map[kind] ?? kind
-}
 
 async function submitQuickLogin() {
   if (!phone.value.trim() || !password.value) return
@@ -94,11 +87,11 @@ async function startImport() {
 
 <template>
   <div class="wizard">
-    <div class="steps" role="list">
-      <span class="step-chip" :class="{ active: step === 'login' }">1 · 登录</span>
-      <span class="step-chip" :class="{ active: step === 'courses' }">2 · 选择课程</span>
-      <span class="step-chip" :class="{ active: step === 'sources' }">3 · 选择来源</span>
-    </div>
+    <ol class="steps">
+      <li class="step-chip" :class="{ active: step === 'login' }" :aria-current="step === 'login' ? 'step' : undefined">1 · 登录</li>
+      <li class="step-chip" :class="{ active: step === 'courses' }" :aria-current="step === 'courses' ? 'step' : undefined">2 · 选择课程</li>
+      <li class="step-chip" :class="{ active: step === 'sources' }" :aria-current="step === 'sources' ? 'step' : undefined">3 · 选择来源</li>
+    </ol>
 
     <div v-if="platform.error" class="error-banner" role="alert">{{ platform.error }}</div>
     <div v-if="platform.loading" class="busy">
@@ -150,20 +143,16 @@ async function startImport() {
       </div>
       <div v-if="!platform.courses.length && !platform.loading" class="empty">未发现课程。</div>
       <ul class="course-list">
-        <li
-          v-for="course in platform.courses"
-          :key="course.id"
-          class="course-item"
-          tabindex="0"
-          @click="pickCourse(course)"
-          @keydown.enter="pickCourse(course)"
-        >
-          <BookOpen :size="18" aria-hidden="true" />
-          <div class="course-text">
-            <span class="course-name">{{ course.name }}</span>
-            <span class="course-sub">{{ course.className ?? '' }} · {{ course.schoolName ?? '' }}</span>
-          </div>
-          <span class="course-count">{{ course.sourceCount }} 项</span>
+        <!-- 真按钮：div/li + tabindex 对读屏器只是静态文本，Space 还会滚动页面 -->
+        <li v-for="course in platform.courses" :key="course.id">
+          <button type="button" class="course-item" :disabled="platform.loading" @click="pickCourse(course)">
+            <BookOpen :size="18" aria-hidden="true" />
+            <div class="course-text">
+              <span class="course-name">{{ course.name }}</span>
+              <span class="course-sub">{{ course.className ?? '' }} · {{ course.schoolName ?? '' }}</span>
+            </div>
+            <span class="course-count">{{ course.sourceCount }} 项</span>
+          </button>
         </li>
       </ul>
     </section>
@@ -186,7 +175,7 @@ async function startImport() {
               @change="platform.toggleSource(source.id)"
             />
             <FileText :size="16" aria-hidden="true" />
-            <span class="source-kind" :class="`kind-${source.remoteKind}`">{{ kindLabel(source.remoteKind) }}</span>
+            <span class="source-kind" :class="`kind-${source.remoteKind}`">{{ sourceKindLabel(source.remoteKind) }}</span>
             <span class="source-title">{{ source.title }}</span>
             <span v-if="source.questionCount !== null" class="source-count">{{ source.questionCount }} 题</span>
           </label>
@@ -218,64 +207,64 @@ async function startImport() {
 
 <style scoped>
 .wizard { display: flex; flex-direction: column; gap: 16px; }
-.steps { display: flex; gap: 8px; }
+.steps { display: flex; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .step-chip {
   font-size: 12px; padding: 4px 10px; border-radius: 999px;
-  background: #f3f4f6; color: #6b7280;
+  background: var(--green-soft); color: var(--muted);
 }
-.step-chip.active { background: var(--accent-color, #1976d2); color: white; }
+.step-chip.active { background: var(--green); color: white; }
 .error-banner {
-  padding: 10px 14px; background: #fef5f5; border: 1px solid #fecaca;
-  border-radius: 8px; font-size: 14px; color: #c62828;
+  padding: 10px 14px; background: var(--coral-soft); border: 1px solid #e9c3bd;
+  border-radius: 8px; font-size: 14px; color: var(--coral);
 }
-.busy { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #6b7280; }
-.panel { border: 1px solid var(--border-color, #e0e0e0); border-radius: 10px; padding: 18px; }
+.busy { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.panel { border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .panel h2 { font-size: 16px; margin: 0 0 12px; }
 .panel-head h2 { margin: 0; }
-.connected-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #2e7d32; }
+.connected-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--green-deep); }
 .quick-login { display: flex; gap: 8px; flex-wrap: wrap; }
 .quick-login input {
-  flex: 1; min-width: 140px; padding: 9px 12px; border: 1px solid var(--border-color, #e0e0e0);
+  flex: 1; min-width: 140px; padding: 9px 12px; border: 1px solid var(--line);
   border-radius: 6px; font-size: 14px;
 }
-.divider { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: #9ca3af; font-size: 12px; }
-.divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #e5e7eb; }
-.webview-login p { font-size: 13px; color: #6b7280; margin: 0 0 10px; }
+.divider { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: var(--muted); font-size: 12px; }
+.divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.webview-login p { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
 .webview-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .course-list, .source-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .course-item {
-  display: flex; align-items: center; gap: 12px; padding: 12px;
-  border: 1px solid var(--border-color, #e0e0e0); border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; gap: 12px; padding: 12px; width: 100%;
+  font: inherit; color: inherit; background: transparent; text-align: left;
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
 }
-.course-item:hover, .course-item:focus-visible { border-color: var(--accent-color, #1976d2); outline: none; }
+.course-item:hover { border-color: var(--green); }
 .course-text { display: flex; flex-direction: column; flex: 1; }
 .course-name { font-weight: 600; font-size: 14px; }
-.course-sub { font-size: 12px; color: #6b7280; }
-.course-count { font-size: 12px; color: #6b7280; }
-.source-item label { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-color, #e0e0e0); border-radius: 8px; cursor: pointer; font-size: 14px; }
-.source-kind { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #4338ca; }
-.source-kind.kind-completed_assignment { background: #ecfdf5; color: #047857; }
+.course-sub { font-size: 12px; color: var(--muted); }
+.course-count { font-size: 12px; color: var(--muted); }
+.source-item label { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 14px; }
+.source-kind { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); }
+.source-kind.kind-completed_assignment { background: var(--green-soft); color: var(--green-deep); }
 .source-title { flex: 1; }
-.source-count { font-size: 12px; color: #6b7280; }
+.source-count { font-size: 12px; color: var(--muted); }
 .commit-bar { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 16px; }
-.bank-select select { padding: 8px 12px; border: 1px solid var(--border-color, #e0e0e0); border-radius: 6px; font-size: 14px; }
-.empty { padding: 20px; text-align: center; color: #6b7280; font-size: 14px; }
+.bank-select select { padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; }
+.empty { padding: 20px; text-align: center; color: var(--muted); font-size: 14px; }
 .primary-action {
   display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border: none;
-  border-radius: 8px; background: var(--accent-color, #1976d2); color: white; font-size: 14px;
+  border-radius: 8px; background: var(--green); color: white; font-size: 14px;
   font-weight: 600; cursor: pointer;
 }
 .primary-action:disabled { opacity: 0.5; cursor: not-allowed; }
 .secondary-action {
-  padding: 9px 18px; border: 1px solid var(--border-color, #e0e0e0); border-radius: 8px;
-  background: transparent; font-size: 14px; cursor: pointer; color: var(--text-color, #1f2937);
+  padding: 9px 18px; border: 1px solid var(--line); border-radius: 8px;
+  background: transparent; font-size: 14px; cursor: pointer; color: var(--ink);
 }
 .link-button {
   display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent;
-  color: var(--accent-color, #1976d2); font-size: 13px; cursor: pointer; padding: 0;
+  color: var(--green); font-size: 13px; cursor: pointer; padding: 0;
 }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
 </style>

@@ -14,7 +14,17 @@ export interface QuizComposerCriteria extends QuizCriteria {
   shuffleOptions: boolean
 }
 
-export function filterQuestions(questions: Question[], criteria: QuizCriteria) {
+/** 题目的关键字检索文本。组题抽屉每敲一个字都要全量过滤，调用方可预先缓存。 */
+export function questionHaystack(question: Question) {
+  const optionText = question.options.map(({ content }) => content).join(' ')
+  return `${question.stem} ${optionText} ${question.source}`.toLocaleLowerCase()
+}
+
+export function filterQuestions(
+  questions: Question[],
+  criteria: QuizCriteria,
+  haystacks?: ReadonlyMap<string, string>,
+) {
   const sources = new Set(criteria.sourceFileIds)
   const types = new Set(criteria.typeLabels)
   const needle = criteria.keyword.trim().toLocaleLowerCase()
@@ -29,9 +39,9 @@ export function filterQuestions(questions: Question[], criteria: QuizCriteria) {
       && question.progress.wrong === 0
       && !['mistake', 'weak'].includes(question.progress.status)
     ) return false
+    if (!needle) return true
 
-    const optionText = question.options.map(({ content }) => content).join(' ')
-    const haystack = `${question.stem} ${optionText} ${question.source}`.toLocaleLowerCase()
-    return !needle || haystack.includes(needle)
+    const haystack = haystacks?.get(question.id) ?? questionHaystack(question)
+    return haystack.includes(needle)
   })
 }

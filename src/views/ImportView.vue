@@ -6,6 +6,7 @@ import { useWorkspaceStore } from '../stores/workspace'
 import ImportJobList from '../features/imports/ImportJobList.vue'
 import ImportReviewTable from '../features/imports/ImportReviewTable.vue'
 import ImportWizard from '../features/imports/ImportWizard.vue'
+import { providerLabel, stageLabel } from '../features/imports/importPresentation'
 
 const workspace = useWorkspaceStore()
 const imports = useImportsStore()
@@ -35,15 +36,17 @@ async function selectJob(jobId: string) {
 
 async function onJobCreated(jobId: string) {
   selectedJobId.value = jobId
+  // 先切到审核视图再跑流水线：流水线可能要抓取远端数据，
+  // 停留在向导页会让用户面对一个假死的“创建中...”按钮。
+  view.value = 'review'
   await imports.loadJob(jobId)
   await imports.runPipeline(jobId)
-  view.value = 'review'
 }
 
 function backToList() {
   view.value = 'list'
   selectedJobId.value = null
-  imports.loadJobs(workspace.activeProfileId)
+  void imports.loadJobs(workspace.activeProfileId)
 }
 
 async function runPipeline() {
@@ -51,7 +54,7 @@ async function runPipeline() {
   await imports.runPipeline(selectedJobId.value)
 }
 
-async function handleToggle(candidateId: string) {
+function handleToggle(candidateId: string) {
   imports.toggleCandidate(candidateId)
 }
 
@@ -64,11 +67,14 @@ async function commit() {
     const decisions = job.candidates
       .filter((c) => c.decision !== 'pending')
       .map((c) => ({ candidateId: c.id, decision: c.decision }))
+    // 任一步失败都停在审核页，让错误横幅可见——失败的导入绝不能
+    // 无声地把用户送回列表，看起来像成功了一样。
     if (decisions.length > 0) {
-      await imports.updateDecisions({ jobId: job.id, decisions })
+      const saved = await imports.updateDecisions({ jobId: job.id, decisions })
+      if (!saved) return
     }
-    await imports.commitJob(selectedJobId.value)
-    backToList()
+    const committed = await imports.commitJob(selectedJobId.value)
+    if (committed) backToList()
   } finally {
     committing.value = false
   }
@@ -76,18 +82,12 @@ async function commit() {
 
 async function cancel() {
   if (!selectedJobId.value) return
-  await imports.cancelJob(selectedJobId.value)
-  backToList()
+  const cancelled = await imports.cancelJob(selectedJobId.value)
+  if (cancelled) backToList()
 }
 
-function canReview() {
-  const job = imports.currentJob
-  return job && job.stage === 'review'
-}
-
-function canCommit() {
-  return canReview() && imports.canCommit
-}
+const canReview = computed(() => imports.currentJob?.stage === 'review')
+const canCommit = computed(() => canReview.value && imports.canCommit)
 </script>
 
 <template>
@@ -130,15 +130,15 @@ function canCommit() {
     <div v-else-if="view === 'review' && imports.currentJob">
       <div class="review-info">
         <div class="job-meta">
-          <span>来源: {{ imports.currentJob.provider ?? '学习通' }}</span>
-          <span>阶段: {{ imports.currentJob.stage }}</span>
+          <span>来源: {{ providerLabel(imports.currentJob.provider) }}</span>
+          <span>阶段: {{ stageLabel(imports.currentJob.stage) }}</span>
           <span v-if="imports.currentJob.diagnostics && imports.currentJob.diagnostics.length > 0" class="diagnostic-text">
             {{ imports.currentJob.diagnostics[0] }}
           </span>
         </div>
       </div>
 
-      <div v-if="!canReview()" class="pipeline-notice">
+      <div v-if="!canReview" class="pipeline-notice">
         <p>此任务尚未进入审核阶段，请先运行导入流水线。</p>
         <button type="button" class="primary-action" @click="runPipeline" :disabled="imports.loading">
           <Play :size="16" aria-hidden="true" />
@@ -169,7 +169,7 @@ function canCommit() {
             <button
               type="button"
               class="primary-action"
-              :disabled="!canCommit() || committing"
+              :disabled="!canCommit || committing"
               @click="commit"
             >
               <Download v-if="!committing" :size="16" aria-hidden="true" />
@@ -208,12 +208,12 @@ function canCommit() {
   justify-content: space-between;
   align-items: center;
   padding: 10px 16px;
-  background: #fef5f5;
-  border: 1px solid #fecaca;
+  background: var(--coral-soft);
+  border: 1px solid #e9c3bd;
   border-radius: 8px;
   margin-bottom: 16px;
   font-size: 14px;
-  color: #c62828;
+  color: var(--coral);
 }
 
 .import-intro {
@@ -223,7 +223,7 @@ function canCommit() {
   gap: 16px;
   margin-bottom: 20px;
   font-size: 14px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .import-intro p {
@@ -232,7 +232,7 @@ function canCommit() {
 
 .bank-label {
   font-size: 13px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .review-info {
@@ -243,12 +243,12 @@ function canCommit() {
   display: flex;
   gap: 16px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--muted);
   flex-wrap: wrap;
 }
 
 .diagnostic-text {
-  color: #c62828;
+  color: var(--coral);
 }
 
 .pipeline-notice {
@@ -258,7 +258,7 @@ function canCommit() {
 
 .pipeline-notice p {
   margin: 0 0 16px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .commit-bar {
@@ -267,22 +267,13 @@ function canCommit() {
   align-items: center;
   margin-top: 20px;
   padding-top: 16px;
-  border-top: 1px solid var(--border-color, #e0e0e0);
+  border-top: 1px solid var(--line);
 }
 
 .commit-right {
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.bank-select select {
-  padding: 8px 12px;
-  border: 1px solid var(--border-color, #e0e0e0);
-  border-radius: 6px;
-  font-size: 14px;
-  background: var(--bg-color, white);
-  color: var(--text-color, #1f2937);
 }
 
 .primary-action {
@@ -292,7 +283,7 @@ function canCommit() {
   padding: 10px 20px;
   border: none;
   border-radius: 8px;
-  background: var(--accent-color, #1976d2);
+  background: var(--green);
   color: white;
   font-size: 14px;
   font-weight: 600;
@@ -310,12 +301,12 @@ function canCommit() {
   align-items: center;
   gap: 6px;
   padding: 10px 20px;
-  border: 1px solid var(--border-color, #e0e0e0);
+  border: 1px solid var(--line);
   border-radius: 8px;
   background: transparent;
   font-size: 14px;
   cursor: pointer;
-  color: var(--text-color, #1f2937);
+  color: var(--ink);
 }
 
 .secondary-action:disabled {
@@ -333,11 +324,11 @@ function canCommit() {
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
-  color: var(--text-color, #1f2937);
+  color: var(--ink);
 }
 
 .icon-button:hover {
-  background: #f3f4f6;
+  background: var(--green-soft);
 }
 
 .spin {
@@ -347,16 +338,5 @@ function canCommit() {
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
 }
 </style>

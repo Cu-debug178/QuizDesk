@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
 import type { CreateImportJobInput, ImportJobDto, UpdateCandidateDecisionsInput } from '../types/app'
+import { toErrorMessage } from '../utils/errors'
 import { useWorkspaceStore } from './workspace'
 
 export const useImportsStore = defineStore('imports', () => {
@@ -11,86 +12,92 @@ export const useImportsStore = defineStore('imports', () => {
   const error = ref('')
 
   const candidates = computed(() => currentJob.value?.candidates ?? [])
-  const pendingCount = computed(() => candidates.value.filter((c) => c.decision === 'pending').length)
-  const acceptedCount = computed(() => candidates.value.filter((c) => c.decision === 'accepted').length)
-  const rejectedCount = computed(() => candidates.value.filter((c) => c.decision === 'rejected').length)
-  const unsupportedCandidates = computed(() => candidates.value.filter((c) => !c.supported))
-  const duplicates = computed(() => candidates.value.filter((c) => c.duplicateOfQuestionId !== null))
-  const hasBlockingErrors = computed(() => candidates.value.some((c) => c.diagnostics.length > 0 && c.supported))
+  // 单次遍历汇总：切换一个候选题的决定会同时失效所有计数，
+  // 分开写四个 computed 就是四次全量扫描。
+  const tally = computed(() => {
+    let pending = 0
+    let accepted = 0
+    let rejected = 0
+    let blocking = false
+    for (const candidate of candidates.value) {
+      if (candidate.decision === 'pending') pending += 1
+      else if (candidate.decision === 'accepted') accepted += 1
+      else if (candidate.decision === 'rejected') rejected += 1
+      if (candidate.diagnostics.length > 0 && candidate.supported) blocking = true
+    }
+    return { pending, accepted, rejected, blocking }
+  })
+  const pendingCount = computed(() => tally.value.pending)
+  const acceptedCount = computed(() => tally.value.accepted)
+  const rejectedCount = computed(() => tally.value.rejected)
+  const hasBlockingErrors = computed(() => tally.value.blocking)
   const canCommit = computed(() => acceptedCount.value > 0 && !hasBlockingErrors.value)
 
-  async function loadJobs(profileId: string) {
+  /**
+   * 统一的 action 外壳：loading + 错误捕获 + 成功与否的返回值。
+   * 调用方必须根据返回值决定是否继续（比如失败时不要跳回列表页）。
+   */
+  async function run(action: () => Promise<void>): Promise<boolean> {
     loading.value = true
     error.value = ''
     try {
-      jobs.value = await appService.listImportJobs(profileId)
+      await action()
+      return true
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
+      return false
     } finally {
       loading.value = false
     }
   }
 
-  async function createJob(input: CreateImportJobInput) {
-    error.value = ''
-    try {
-      const job = await appService.createImportJob(input)
+  async function loadJobs(profileId: string) {
+    return run(async () => {
+      jobs.value = await appService.listImportJobs(profileId)
+    })
+  }
+
+  // 显式标注返回类型：闭包内赋值不参与 TS 的控制流收窄，
+  // 不标注的话推断结果会退化成 null。
+  async function createJob(input: CreateImportJobInput): Promise<ImportJobDto | null> {
+    let job: ImportJobDto | null = null
+    await run(async () => {
+      job = await appService.createImportJob(input)
       jobs.value.unshift(job)
-      return job
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-      return null
-    }
+    })
+    return job
   }
 
   async function loadJob(jobId: string) {
-    loading.value = true
-    error.value = ''
-    try {
+    return run(async () => {
       currentJob.value = await appService.getImportJob(jobId)
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-    } finally {
-      loading.value = false
-    }
+    })
   }
 
   async function runPipeline(jobId: string) {
-    error.value = ''
-    try {
+    return run(async () => {
       currentJob.value = await appService.runImportPipeline(jobId)
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-    }
+    })
   }
 
   async function updateDecisions(input: UpdateCandidateDecisionsInput) {
-    error.value = ''
-    try {
+    return run(async () => {
       currentJob.value = await appService.updateCandidateDecisions(input)
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-    }
+    })
   }
 
   async function commitJob(jobId: string) {
-    error.value = ''
-    try {
+    return run(async () => {
       currentJob.value = await appService.commitImportJob(jobId)
       const workspace = useWorkspaceStore()
       await workspace.initialize()
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-    }
+    })
   }
 
   async function cancelJob(jobId: string) {
-    error.value = ''
-    try {
+    return run(async () => {
       currentJob.value = await appService.cancelImportJob(jobId)
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
-    }
+    })
   }
 
   function toggleCandidate(candidateId: string) {
@@ -124,8 +131,6 @@ export const useImportsStore = defineStore('imports', () => {
     pendingCount,
     acceptedCount,
     rejectedCount,
-    unsupportedCandidates,
-    duplicates,
     hasBlockingErrors,
     canCommit,
     loadJobs,

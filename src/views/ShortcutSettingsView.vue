@@ -219,7 +219,7 @@ watch(() => preferences.profileId, resetFromStore, { immediate: true })
           </div>
         </header>
         <div class="settings-section-content">
-          <div class="label-presets" aria-label="选项标记预设">
+          <div class="label-presets" role="group" aria-label="选项标记预设">
             <button type="button" :aria-pressed="optionLabels.join('') === letterLabels.join('')" @click="applyLabelPreset(letterLabels)">A-I</button>
             <button type="button" :aria-pressed="optionLabels.join('') === numberLabels.join('')" @click="applyLabelPreset(numberLabels)">1-9</button>
           </div>

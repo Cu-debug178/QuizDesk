@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
+import { toErrorMessage } from '../utils/errors'
 import type {
   ActiveSession,
   Bootstrap,
@@ -61,7 +62,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     try {
       applyBootstrap(await appService.bootstrap())
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      error.value = toErrorMessage(cause)
     } finally {
       loading.value = false
     }
@@ -74,7 +75,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       await usePreferencesStore().flush()
       applyBootstrap(await appService.activateProfile(profileId))
     } catch (cause) {
-      operationError.value = cause instanceof Error ? cause.message : String(cause)
+      operationError.value = toErrorMessage(cause)
     }
   }
 
@@ -87,7 +88,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       await appService.createProfile(normalized)
       applyBootstrap(await appService.bootstrap())
     } catch (cause) {
-      operationError.value = cause instanceof Error ? cause.message : String(cause)
+      operationError.value = toErrorMessage(cause)
     }
   }
 

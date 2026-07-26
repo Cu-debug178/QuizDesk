@@ -36,6 +36,19 @@ function handleKeydown(event: KeyboardEvent) {
     return
   }
 
+  // 不把裸 Tab 录成快捷键：它是唯一的焦点导航手段，录制它会让
+  // 取消按钮永远无法用键盘到达（Tab 绑定在应用里也必然与焦点导航冲突）。
+  if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) return
+
+  // Enter/Space 落在对话框内的按钮上时，让按钮正常触发（例如“取消”），
+  // 而不是被当作待录制的键吞掉。想录制 Enter 本身，把焦点留在对话框上即可。
+  if (
+    (event.key === 'Enter' || event.key === ' ')
+    && event.target instanceof HTMLElement
+    && dialog.value?.contains(event.target)
+    && event.target.closest('button')
+  ) return
+
   const chord = normalizeKeyChord(keyChordFromEvent(event) ?? '')
   if (!chord) return
   event.preventDefault()
@@ -106,6 +119,7 @@ onBeforeUnmount(() => {
       <div class="recorder-state" aria-live="polite">
         <Keyboard :size="26" aria-hidden="true" />
         <strong>等待按键</strong>
+        <span class="recorder-hint">按 Esc 取消录制</span>
       </div>
       <p v-if="error" class="recorder-error" role="alert">{{ error }}</p>
       <button class="recorder-cancel" type="button" @click="cancel">取消</button>

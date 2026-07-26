@@ -76,14 +76,14 @@ function typeLabel(questionType: string) {
       :class="decisionClass(candidate.decision)"
       role="listitem"
     >
-      <div class="candidate-header" @click="toggleExpand(candidate.id)" @keydown.enter="toggleExpand(candidate.id)" @keydown.space.prevent="toggleExpand(candidate.id)" tabindex="0" role="button" :aria-expanded="expanded.has(candidate.id)">
+      <!-- 两个并列的真按钮，而不是 role="button" 包着嵌套按钮：
+           嵌套交互元素是非法 ARIA，接受/拒绝控件会被读屏器吞进展开器里。 -->
+      <div class="candidate-header">
         <button
           type="button"
           class="decision-toggle"
           :class="decisionClass(candidate.decision)"
-          @click.stop="emit('toggle', candidate.id)"
-          @keydown.enter.stop="emit('toggle', candidate.id)"
-          @keydown.space.stop.prevent="emit('toggle', candidate.id)"
+          @click="emit('toggle', candidate.id)"
           :aria-label="`切换题目 ${candidate.ordinal + 1} 的接受状态`"
         >
           <Check v-if="candidate.decision === 'accepted'" :size="15" aria-hidden="true" />
@@ -91,28 +91,35 @@ function typeLabel(questionType: string) {
           <span v-else class="pending-dot" />
         </button>
 
-        <span class="candidate-ordinal">#{{ candidate.ordinal + 1 }}</span>
-        <span class="candidate-type">{{ typeLabel(candidate.questionType) }}</span>
-        <span class="candidate-stem">{{ candidate.stem }}</span>
+        <button
+          type="button"
+          class="expand-toggle"
+          :aria-expanded="expanded.has(candidate.id)"
+          @click="toggleExpand(candidate.id)"
+        >
+          <span class="candidate-ordinal">#{{ candidate.ordinal + 1 }}</span>
+          <span class="candidate-type">{{ typeLabel(candidate.questionType) }}</span>
+          <span class="candidate-stem">{{ candidate.stem }}</span>
 
-        <span v-if="!candidate.supported" class="badge unsupported">不支持</span>
-        <span v-if="candidate.duplicateOfQuestionId" class="badge duplicate">重复</span>
-        <span v-if="candidate.diagnostics.length > 0" class="badge warning">
-          <AlertTriangle :size="13" aria-hidden="true" />
-        </span>
+          <span v-if="!candidate.supported" class="badge unsupported">不支持</span>
+          <span v-if="candidate.duplicateOfQuestionId" class="badge duplicate">重复</span>
+          <span v-if="candidate.diagnostics.length > 0" class="badge warning">
+            <AlertTriangle :size="13" aria-hidden="true" />
+          </span>
 
-        <span class="candidate-confidence" :class="confidenceClass(candidate.answerConfidence)">
-          {{ confidenceLabel(candidate.answerConfidence) }}
-        </span>
+          <span class="candidate-confidence" :class="confidenceClass(candidate.answerConfidence)">
+            {{ confidenceLabel(candidate.answerConfidence) }}
+          </span>
 
-        <component :is="expanded.has(candidate.id) ? ChevronDown : ChevronRight" :size="16" class="expand-icon" />
+          <component :is="expanded.has(candidate.id) ? ChevronDown : ChevronRight" :size="16" class="expand-icon" aria-hidden="true" />
+        </button>
       </div>
 
       <div v-if="expanded.has(candidate.id)" class="candidate-detail">
         <div class="detail-section">
           <h4>选项</h4>
           <ul class="option-list">
-            <li v-for="(opt, idx) in candidate.options" :key="idx">
+            <li v-for="(opt, idx) in candidate.options" :key="`${candidate.id}-${idx}`">
               <span class="option-label">{{ String.fromCharCode(65 + idx) }}.</span>
               {{ opt }}
             </li>
@@ -158,7 +165,7 @@ function typeLabel(questionType: string) {
   justify-content: space-between;
   align-items: center;
   padding: 12px 0;
-  border-bottom: 1px solid var(--border-color, #e0e0e0);
+  border-bottom: 1px solid var(--line);
   margin-bottom: 12px;
 }
 
@@ -172,9 +179,9 @@ function typeLabel(questionType: string) {
   font-weight: 500;
 }
 
-.summary-item.accepted { color: #2e7d32; }
-.summary-item.rejected { color: #c62828; }
-.summary-item.pending { color: #6b7280; }
+.summary-item.accepted { color: var(--green); }
+.summary-item.rejected { color: var(--coral); }
+.summary-item.pending { color: var(--muted); }
 
 .review-actions {
   display: flex;
@@ -188,27 +195,36 @@ function typeLabel(questionType: string) {
 }
 
 .candidate-card {
-  border: 1px solid var(--border-color, #e0e0e0);
+  border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
   transition: border-color 0.15s;
 }
 
-.candidate-card.decision-accepted { border-color: #2e7d32; background: #f1f8f4; }
-.candidate-card.decision-rejected { border-color: #c62828; background: #fef5f5; }
+.candidate-card.decision-accepted { border-color: var(--green); background: var(--green-soft); }
+.candidate-card.decision-rejected { border-color: var(--coral); background: var(--coral-soft); }
 
 .candidate-header {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  cursor: pointer;
-  user-select: none;
 }
 
-.candidate-header:focus-visible {
-  outline: 2px solid var(--accent-color, #1976d2);
-  outline-offset: -2px;
+.expand-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
 }
 
 .decision-toggle {
@@ -224,20 +240,20 @@ function typeLabel(questionType: string) {
   flex-shrink: 0;
 }
 
-.decision-toggle.decision-pending { color: #6b7280; }
-.decision-toggle.decision-accepted { color: #2e7d32; background: #e8f5e9; }
-.decision-toggle.decision-rejected { color: #c62828; background: #ffebee; }
+.decision-toggle.decision-pending { color: var(--muted); }
+.decision-toggle.decision-accepted { color: var(--green); background: var(--green-soft); }
+.decision-toggle.decision-rejected { color: var(--coral); background: var(--coral-soft); }
 
 .pending-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #6b7280;
+  background: var(--muted);
 }
 
 .candidate-ordinal {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--muted);
   min-width: 28px;
 }
 
@@ -245,8 +261,8 @@ function typeLabel(questionType: string) {
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #f3f4f6;
-  color: #374151;
+  background: var(--canvas);
+  color: var(--ink);
   flex-shrink: 0;
 }
 
@@ -265,27 +281,27 @@ function typeLabel(questionType: string) {
   flex-shrink: 0;
 }
 
-.badge.unsupported { background: #fff3e0; color: #e65100; }
-.badge.duplicate { background: #e3f2fd; color: #1565c0; }
-.badge.warning { background: #fef3c7; color: #92400e; display: flex; align-items: center; gap: 2px; }
+.badge.unsupported { background: var(--amber-soft); color: var(--amber); }
+.badge.duplicate { background: var(--blue-soft); color: var(--blue); }
+.badge.warning { background: var(--amber-soft); color: var(--amber); display: flex; align-items: center; gap: 2px; }
 
 .candidate-confidence {
   font-size: 12px;
   flex-shrink: 0;
 }
 
-.confidence-official { color: #2e7d32; }
-.confidence-student { color: #e65100; }
-.confidence-missing { color: #c62828; }
+.confidence-official { color: var(--green); }
+.confidence-student { color: var(--amber); }
+.confidence-missing { color: var(--coral); }
 
 .expand-icon {
   flex-shrink: 0;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .candidate-detail {
   padding: 0 12px 16px;
-  border-top: 1px solid var(--border-color, #e0e0e0);
+  border-top: 1px solid var(--line);
   margin-top: 0;
   padding-top: 12px;
 }
@@ -297,7 +313,7 @@ function typeLabel(questionType: string) {
 .detail-section h4 {
   font-size: 12px;
   font-weight: 600;
-  color: #6b7280;
+  color: var(--muted);
   margin: 0 0 4px;
   text-transform: uppercase;
 }
@@ -316,13 +332,13 @@ function typeLabel(questionType: string) {
 .option-label {
   font-weight: 600;
   margin-right: 6px;
-  color: #374151;
+  color: var(--ink);
 }
 
 .detail-section code {
   font-size: 14px;
   padding: 2px 8px;
-  background: #f3f4f6;
+  background: var(--canvas);
   border-radius: 4px;
 }
 
@@ -334,18 +350,18 @@ function typeLabel(questionType: string) {
 }
 
 .diagnostics {
-  background: #fef3c7;
+  background: var(--amber-soft);
   padding: 8px 12px;
   border-radius: 6px;
 }
 
-.diagnostics h4 { color: #92400e; }
+.diagnostics h4 { color: var(--amber); }
 
 .diagnostics ul {
   margin: 4px 0 0;
   padding-left: 20px;
   font-size: 13px;
-  color: #92400e;
+  color: var(--amber);
 }
 
 .duplicate-notice {
@@ -353,8 +369,8 @@ function typeLabel(questionType: string) {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: #1565c0;
-  background: #e3f2fd;
+  color: var(--blue);
+  background: var(--blue-soft);
   padding: 8px 12px;
   border-radius: 6px;
 }
@@ -362,7 +378,7 @@ function typeLabel(questionType: string) {
 .empty-state {
   text-align: center;
   padding: 40px 20px;
-  color: #6b7280;
+  color: var(--muted);
   font-size: 15px;
 }
 </style>

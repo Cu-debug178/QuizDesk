@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { appService } from '../services/appService'
 import type { ImportSourceInput, PlatformAccountStatus, RemoteCourse, RemoteSource } from '../types/app'
+import { toErrorMessage } from '../utils/errors'
 
 export const usePlatformStore = defineStore('platform', () => {
   const account = ref<PlatformAccountStatus | null>(null)
@@ -13,11 +14,15 @@ export const usePlatformStore = defineStore('platform', () => {
   const busyMessage = ref('')
   const error = ref('')
 
+  // 请求令牌：连续两次 selectCourse 时，先返回的旧响应不能覆盖新课程的来源，
+  // 旧请求的 finally 也不能提前熄灭新请求的 loading。
+  let courseRequestId = 0
+
   const connected = computed(() => account.value?.status === 'connected')
   const selectedSources = computed(() => sources.value.filter((s) => selectedSourceIds.value.has(s.id)))
 
   function fail(cause: unknown) {
-    error.value = cause instanceof Error ? cause.message : String(cause)
+    error.value = toErrorMessage(cause)
   }
 
   async function refreshStatus() {
@@ -96,6 +101,7 @@ export const usePlatformStore = defineStore('platform', () => {
   }
 
   async function selectCourse(course: RemoteCourse) {
+    const requestId = ++courseRequestId
     selectedCourse.value = course
     sources.value = []
     selectedSourceIds.value = new Set()
@@ -108,12 +114,15 @@ export const usePlatformStore = defineStore('platform', () => {
         appService.discoverChaoxingSelfTests(input),
         appService.discoverChaoxingAssignments(input),
       ])
+      if (requestId !== courseRequestId) return
       sources.value = [...selfTests, ...assignments]
     } catch (cause) {
-      fail(cause)
+      if (requestId === courseRequestId) fail(cause)
     } finally {
-      loading.value = false
-      busyMessage.value = ''
+      if (requestId === courseRequestId) {
+        loading.value = false
+        busyMessage.value = ''
+      }
     }
   }
 

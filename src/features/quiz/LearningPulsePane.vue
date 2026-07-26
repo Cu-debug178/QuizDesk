@@ -52,7 +52,7 @@ function formatReviewedAt(value: string | null | undefined) {
 
     <section class="pulse-section">
       <header><History :size="15" aria-hidden="true" /><h3>最近作答</h3><span>{{ recentAttempts.length }} / 10</span></header>
-      <div v-if="recentAttempts.length" class="attempt-strip" aria-label="最近十次作答结果">
+      <div v-if="recentAttempts.length" class="attempt-strip" role="img" aria-label="最近十次作答结果">
         <i v-for="attempt in recentAttempts" :key="attempt.attemptId" :class="attempt.isCorrect === true ? 'correct' : attempt.isCorrect === false ? 'wrong' : 'pending'" :title="attempt.isCorrect === true ? '正确' : attempt.isCorrect === false ? '错误' : '待改判'"></i>
       </div>
       <p v-else class="pulse-empty">尚无作答</p>

@@ -44,7 +44,7 @@ function openSubject(subjectId: string) {
       <ArrowRight :size="18" aria-hidden="true" />
     </RouterLink>
 
-    <div class="subject-grid" aria-label="学科列表">
+    <div class="subject-grid" role="list" aria-label="学科列表">
       <SubjectCard
         v-for="subject in workspace.subjectOverviews"
         :key="subject.id"

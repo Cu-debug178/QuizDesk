@@ -13,8 +13,6 @@ export type ActionId =
   | 'progress.mistake'
   | 'quiz.stats.toggle'
   | 'quiz.composer.open'
-  | 'search.focus'
-  | 'commands.toggle'
 
 export type ActionGroup = 'answer' | 'navigation' | 'grading' | 'progress' | 'application'
 
@@ -45,8 +43,8 @@ export const actionDefinitions: readonly ActionDefinition[] = [
   { id: 'progress.mistake', name: '标记为错题', group: 'progress', context: 'quiz-any' },
   { id: 'quiz.stats.toggle', name: '显示或隐藏统计', group: 'application', context: 'quiz-any' },
   { id: 'quiz.composer.open', name: '打开自定义组题', group: 'application', context: 'global' },
-  { id: 'search.focus', name: '聚焦搜索', group: 'application', context: 'global' },
-  { id: 'commands.toggle', name: '打开命令面板', group: 'application', context: 'global' },
+  // 注意：不要在这里登记还没有落地的功能（曾有 search.focus / commands.toggle）。
+  // 调度器匹配到键位就会 preventDefault，未实现的动作会白白吞掉按键。
 ]
 
 export const defaultKeyBindings: Record<ActionId, string[]> = {
@@ -70,8 +68,6 @@ export const defaultKeyBindings: Record<ActionId, string[]> = {
   'progress.mistake': ['E'],
   'quiz.stats.toggle': ['S'],
   'quiz.composer.open': ['F'],
-  'search.focus': ['/'],
-  'commands.toggle': ['Ctrl+K'],
 }
 
 const definitionsById = new Map(actionDefinitions.map((definition) => [definition.id, definition]))

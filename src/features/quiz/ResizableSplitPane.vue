@@ -34,7 +34,11 @@ let mediaQuery: MediaQueryList | undefined
 function updateFromPointer(clientX: number) {
   const bounds = container.value?.getBoundingClientRect()
   if (!bounds?.width) return
-  emit('update:ratio', clampStatsRatio((bounds.right - clientX) / bounds.width))
+  const next = clampStatsRatio((bounds.right - clientX) / bounds.width)
+  // 拖动越界时指针还在动、clamp 后的值却没变——别为相同值发事件，
+  // 每次 emit 都会整体替换偏好对象并触发 QuizView 重渲染。
+  if (next === clampStatsRatio(props.ratio)) return
+  emit('update:ratio', next)
 }
 
 function startDrag(event: PointerEvent) {
@@ -118,6 +122,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => mediaQuery?.removeEventListener('change', syncNarrow))
+
+// 父组件（QuizView）需要知道统计浮层是否处于模态状态：
+// 键盘调度器要在浮层打开时进入 overlay 上下文，避免快捷键穿透作答。
+defineExpose({ overlayOpen })
 </script>
 
 <template>
