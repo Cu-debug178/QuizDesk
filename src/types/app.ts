@@ -200,25 +200,65 @@ export const parseReportSchema = z.object({
   { message: '源题目数量必须等于解析出的各类题目数量之和' },
 )
 
-export const importJobSchema = z.object({
+export const importSourceInputSchema = z.object({
   id: z.string(),
-  provider: providerSchema,
-  accountId: z.string(),
-  stage: importStageSchema,
-  retryCount: z.number().int().nonnegative(),
-  diagnosticsJson: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  courseId: z.string(),
+  classId: z.string(),
+  cpi: z.string(),
+  remoteKind: z.string(),
+  title: z.string(),
+  questionCount: z.number().int().nonnegative().nullable(),
+  remoteUrlRedacted: z.string(),
 })
 
-export const importCandidateSchema = z.object({
+export const createImportJobInputSchema = z.object({
+  profileId: z.string(),
+  bankId: z.string(),
+  accountId: z.string(),
+  provider: providerSchema,
+  sources: z.array(importSourceInputSchema).min(1),
+})
+
+export const importCandidateDtoSchema = z.object({
   id: z.string(),
   importJobId: z.string(),
   ordinal: z.number().int().nonnegative(),
-  normalizedQuestionJson: z.string(),
-  validationJson: z.string().nullable(),
-  decision: candidateDecisionSchema,
+  remoteId: z.string(),
+  questionType: z.string(),
+  supported: z.boolean(),
+  stem: z.string(),
+  options: z.array(z.string()),
+  answer: z.string().nullable(),
+  answerConfidence: z.string(),
+  analysis: z.string().nullable(),
+  diagnostics: z.array(z.string()),
+  decision: z.string(),
   duplicateOfQuestionId: z.string().nullable(),
+})
+
+export const importJobDtoSchema = z.object({
+  id: z.string(),
+  profileId: z.string(),
+  bankId: z.string(),
+  provider: z.string().nullable(),
+  accountId: z.string().nullable(),
+  stage: z.string(),
+  status: z.string(),
+  progress: z.number().int().nonnegative(),
+  retryCount: z.number().int().nonnegative(),
+  diagnostics: z.array(z.string()).nullable(),
+  cancelRequested: z.boolean(),
+  candidates: z.array(importCandidateDtoSchema),
+})
+
+export const candidateDecisionInputSchema = z.object({
+  candidateId: z.string(),
+  decision: z.string(),
+})
+
+export const updateCandidateDecisionsInputSchema = z.object({
+  jobId: z.string(),
+  decisions: z.array(candidateDecisionInputSchema),
 })
 
 export type Progress = z.infer<typeof progressSchema>
@@ -284,5 +324,9 @@ export type RemoteCourse = z.infer<typeof remoteCourseSchema>
 export type RemoteSource = z.infer<typeof remoteSourceSchema>
 export type RemoteQuestion = z.infer<typeof remoteQuestionSchema>
 export type ParseReport = z.infer<typeof parseReportSchema>
-export type ImportJob = z.infer<typeof importJobSchema>
-export type ImportCandidate = z.infer<typeof importCandidateSchema>
+export type ImportSourceInput = z.infer<typeof importSourceInputSchema>
+export type CreateImportJobInput = z.infer<typeof createImportJobInputSchema>
+export type ImportJobDto = z.infer<typeof importJobDtoSchema>
+export type ImportCandidateDto = z.infer<typeof importCandidateDtoSchema>
+export type CandidateDecisionInput = z.infer<typeof candidateDecisionInputSchema>
+export type UpdateCandidateDecisionsInput = z.infer<typeof updateCandidateDecisionsInputSchema>

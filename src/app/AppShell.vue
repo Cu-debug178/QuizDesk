@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import {
   Brain,
+  Download,
   Library,
   Plus,
   Settings,
@@ -39,6 +40,9 @@ function createProfile() {
         <RouterLink to="/subjects" :class="{ active: route.path === '/subjects' }">学科</RouterLink>
         <RouterLink :to="firstSubjectPath" :class="{ active: route.path.startsWith('/subjects/') }">
           <Library :size="15" aria-hidden="true" />题库
+        </RouterLink>
+        <RouterLink to="/import" :class="{ active: route.path.startsWith('/import') }">
+          <Download :size="15" aria-hidden="true" />导入
         </RouterLink>
       </nav>
 

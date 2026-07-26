@@ -1,9 +1,10 @@
 import legacySeed from '../../src-tauri/resources/legacy-question-bank.json'
 import { activeSessionSchema, profilePreferencesSchema } from '../types/app'
 import type {
-  ActiveSession, AttemptResult, Bootstrap, OverrideAttemptInput, Profile, ProfilePreferences,
+  ActiveSession, AttemptResult, Bootstrap, CreateImportJobInput, ImportCandidateDto, ImportJobDto,
+  OverrideAttemptInput, Profile, ProfilePreferences,
   Progress, ProgressStatus, Question, SavePreferencesInput, Session, SessionReport,
-  SetSessionPositionInput, StartSessionInput, SubmitAttemptInput,
+  SetSessionPositionInput, StartSessionInput, SubmitAttemptInput, UpdateCandidateDecisionsInput,
 } from '../types/app'
 import { validateOptionOrder } from '../features/quiz/optionPresentation'
 import { checkAnswer } from '../utils/grading'
@@ -342,5 +343,65 @@ export const browserService = {
     state.progress[key] = { ...emptyProgress(), ...(state.progress[key] ?? {}), status }
     saveState()
     return state.progress[key]
+  },
+
+  // ── Import mock methods ──
+
+  async createImportJob(_input: CreateImportJobInput): Promise<ImportJobDto> {
+    const mockCandidates: ImportCandidateDto[] = [
+      {
+        id: 'candidate-1', importJobId: 'job-mock', ordinal: 0, remoteId: 'q-1',
+        questionType: 'single_choice', supported: true, stem: '中国的首都是哪里？',
+        options: ['北京', '上海', '广州', '深圳'], answer: 'A', answerConfidence: 'official',
+        analysis: '北京是中华人民共和国的首都。', diagnostics: [], decision: 'pending',
+        duplicateOfQuestionId: null,
+      },
+      {
+        id: 'candidate-2', importJobId: 'job-mock', ordinal: 1, remoteId: 'q-2',
+        questionType: 'multiple_choice', supported: true, stem: '以下哪些是哺乳动物？',
+        options: ['狗', '猫', '蛇', '鲸鱼'], answer: 'ABD', answerConfidence: 'official',
+        analysis: '蛇是爬行动物，不是哺乳动物。', diagnostics: [], decision: 'pending',
+        duplicateOfQuestionId: null,
+      },
+      {
+        id: 'candidate-3', importJobId: 'job-mock', ordinal: 2, remoteId: 'q-3',
+        questionType: 'true_false', supported: true, stem: '太阳从西边升起。',
+        options: ['对', '错'], answer: 'B', answerConfidence: 'official',
+        analysis: null, diagnostics: [], decision: 'pending', duplicateOfQuestionId: null,
+      },
+    ]
+    return {
+      id: 'job-mock', profileId: state.activeProfileId, bankId: 'bank-java',
+      provider: 'chaoxing', accountId: 'chaoxing-mock',
+      stage: 'review', status: 'idle', progress: 100, retryCount: 0,
+      diagnostics: null, cancelRequested: false, candidates: mockCandidates,
+    }
+  },
+
+  async runImportPipeline(_jobId: string): Promise<ImportJobDto> {
+    return this.createImportJob({} as CreateImportJobInput)
+  },
+
+  async getImportJob(_jobId: string): Promise<ImportJobDto> {
+    return this.createImportJob({} as CreateImportJobInput)
+  },
+
+  async listImportJobs(_profileId: string): Promise<ImportJobDto[]> {
+    return [await this.createImportJob({} as CreateImportJobInput)]
+  },
+
+  async updateCandidateDecisions(_input: UpdateCandidateDecisionsInput): Promise<ImportJobDto> {
+    const job = await this.createImportJob({} as CreateImportJobInput)
+    return { ...job, candidates: job.candidates.map((c) => ({ ...c, decision: 'accepted' })) }
+  },
+
+  async commitImportJob(_jobId: string): Promise<ImportJobDto> {
+    const job = await this.createImportJob({} as CreateImportJobInput)
+    return { ...job, stage: 'completed', status: 'idle' }
+  },
+
+  async cancelImportJob(_jobId: string): Promise<ImportJobDto> {
+    const job = await this.createImportJob({} as CreateImportJobInput)
+    return { ...job, stage: 'cancelled', status: 'idle', cancelRequested: true }
   },
 }

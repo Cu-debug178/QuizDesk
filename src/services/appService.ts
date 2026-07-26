@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
+import { z } from 'zod'
 import {
-  attemptResultSchema, bootstrapSchema, profilePreferencesSchema, profileSchema, progressSchema,
+  attemptResultSchema, bootstrapSchema, importJobDtoSchema, profilePreferencesSchema, profileSchema, progressSchema,
   sessionReportSchema, sessionSchema,
 } from '../types/app'
 import type {
-  ProgressStatus, SavePreferencesInput, StartSessionInput, SubmitAttemptInput,
+  CreateImportJobInput, ImportJobDto, ProgressStatus, SavePreferencesInput, StartSessionInput, SubmitAttemptInput,
+  UpdateCandidateDecisionsInput,
 } from '../types/app'
 import { browserService } from './browserService'
 
@@ -61,5 +63,34 @@ export const appService = {
       ? await invoke('set_progress_status', { profileId, questionId, status })
       : await browserService.setProgressStatus(profileId, questionId, status)
     return progressSchema.parse(value)
+  },
+
+  async createImportJob(input: CreateImportJobInput) {
+    const value = isTauri() ? await invoke('create_import_job', { input }) : await browserService.createImportJob(input)
+    return importJobDtoSchema.parse(value)
+  },
+  async runImportPipeline(jobId: string) {
+    const value = isTauri() ? await invoke('run_import_pipeline', { jobId }) : await browserService.runImportPipeline(jobId)
+    return importJobDtoSchema.parse(value)
+  },
+  async getImportJob(jobId: string) {
+    const value = isTauri() ? await invoke('get_import_job', { jobId }) : await browserService.getImportJob(jobId)
+    return importJobDtoSchema.parse(value)
+  },
+  async listImportJobs(profileId: string) {
+    const value = isTauri() ? await invoke('list_import_jobs', { profileId }) : await browserService.listImportJobs(profileId)
+    return z.array(importJobDtoSchema).parse(value)
+  },
+  async updateCandidateDecisions(input: UpdateCandidateDecisionsInput) {
+    const value = isTauri() ? await invoke('update_candidate_decisions', { input }) : await browserService.updateCandidateDecisions(input)
+    return importJobDtoSchema.parse(value)
+  },
+  async commitImportJob(jobId: string) {
+    const value = isTauri() ? await invoke('commit_import_job', { jobId }) : await browserService.commitImportJob(jobId)
+    return importJobDtoSchema.parse(value)
+  },
+  async cancelImportJob(jobId: string) {
+    const value = isTauri() ? await invoke('cancel_import_job', { jobId }) : await browserService.cancelImportJob(jobId)
+    return importJobDtoSchema.parse(value)
   },
 }
