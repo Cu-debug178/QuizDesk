@@ -147,7 +147,8 @@ impl ParseReport {
 pub trait PlatformConnector: Send + Sync {
     async fn validate_session(&self) -> Result<AccountIdentity, PlatformError>;
     async fn list_courses(&self) -> Result<Vec<RemoteCourse>, PlatformError>;
-    async fn list_sources(&self, course: &RemoteCourse) -> Result<Vec<RemoteSource>, PlatformError>;
+    async fn list_sources(&self, course: &RemoteCourse)
+        -> Result<Vec<RemoteSource>, PlatformError>;
     async fn fetch_source(&self, source: &RemoteSource) -> Result<RemoteSnapshot, PlatformError>;
     fn parse_snapshot(&self, snapshot: &RemoteSnapshot) -> ParseReport;
 }

@@ -757,22 +757,51 @@ impl Database {
     }
 
     pub fn get_import_job(&self, job_id: &str) -> AppResult<ImportJobDto> {
-        let (profile_id, bank_id, provider, account_id, stage, status, progress, retry_count, diagnostics_json, cancel_requested): (
-            String, String, Option<String>, Option<String>, String, String, i64, i64, Option<String>, i64,
+        let (
+            profile_id,
+            bank_id,
+            provider,
+            account_id,
+            stage,
+            status,
+            progress,
+            retry_count,
+            diagnostics_json,
+            cancel_requested,
+        ): (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            i64,
         ) = self.connection.query_row(
             "SELECT profile_id, bank_id, provider, account_id, stage, status, progress,
                     retry_count, diagnostics_json, cancel_requested
              FROM import_jobs WHERE id = ?1",
             [job_id],
-            |row| Ok((
-                row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-                row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?,
-                row.get(8)?, row.get(9)?,
-            )),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
         )?;
 
-        let diagnostics: Option<Vec<String>> = diagnostics_json
-            .and_then(|json| serde_json::from_str(&json).ok());
+        let diagnostics: Option<Vec<String>> =
+            diagnostics_json.and_then(|json| serde_json::from_str(&json).ok());
 
         let candidates = self.get_candidates_for_job(job_id)?;
 
@@ -793,9 +822,9 @@ impl Database {
     }
 
     pub fn list_import_jobs(&self, profile_id: &str) -> AppResult<Vec<ImportJobDto>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id FROM import_jobs WHERE profile_id = ?1 ORDER BY created_at DESC",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM import_jobs WHERE profile_id = ?1 ORDER BY created_at DESC")?;
         let ids: Vec<String> = statement
             .query_map([profile_id], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -833,7 +862,12 @@ impl Database {
         Ok(())
     }
 
-    pub fn ensure_platform_account(&self, id: &str, provider: &str, display_name: &str) -> AppResult<()> {
+    pub fn ensure_platform_account(
+        &self,
+        id: &str,
+        provider: &str,
+        display_name: &str,
+    ) -> AppResult<()> {
         self.connection.execute(
             "INSERT OR IGNORE INTO platform_accounts(id, provider, display_name, auth_method, status)
              VALUES (?1, ?2, ?3, 'webview', 'connected')",
@@ -843,7 +877,10 @@ impl Database {
     }
 
     pub fn snapshot_exists_on_disk(sha256: &str, data_dir: &Path) -> bool {
-        data_dir.join("snapshots").join(format!("{sha256}.bin")).exists()
+        data_dir
+            .join("snapshots")
+            .join(format!("{sha256}.bin"))
+            .exists()
     }
 
     pub fn save_snapshot_to_disk(snapshot: &RemoteSnapshot, data_dir: &Path) -> AppResult<String> {
@@ -856,12 +893,20 @@ impl Database {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    pub fn insert_candidates(&self, job_id: &str, questions: &[RemoteQuestion]) -> AppResult<Vec<ImportCandidateDto>> {
+    pub fn insert_candidates(
+        &self,
+        job_id: &str,
+        questions: &[RemoteQuestion],
+    ) -> AppResult<Vec<ImportCandidateDto>> {
         let mut candidates = Vec::new();
         for (idx, q) in questions.iter().enumerate() {
             let id = Uuid::new_v4().to_string();
             let normalized_json = serde_json::to_string(q)?;
-            let validation: Vec<String> = if q.supported { q.diagnostics.clone() } else { vec!["不支持的题型".into()] };
+            let validation: Vec<String> = if q.supported {
+                q.diagnostics.clone()
+            } else {
+                vec!["不支持的题型".into()]
+            };
             let validation_json = serde_json::to_string(&validation)?;
             self.connection.execute(
                 "INSERT INTO import_candidates(id, import_job_id, ordinal, normalized_question_json, validation_json)
@@ -922,10 +967,11 @@ impl Database {
             "SELECT id, normalized_question_json FROM import_candidates
              WHERE import_job_id = ?1 AND decision = 'accepted' ORDER BY ordinal",
         )?;
-        let rows = stmt.query_map([job_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map([job_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         drop(stmt);
         let accepted = rows;
 
@@ -963,7 +1009,9 @@ impl Database {
             let answer = question.answer.clone().unwrap_or_default();
             let answer_status = match question.answer_confidence {
                 crate::platforms::AnswerConfidence::Official => "official",
-                crate::platforms::AnswerConfidence::StudentMarkedUnverified => "student_marked_unverified",
+                crate::platforms::AnswerConfidence::StudentMarkedUnverified => {
+                    "student_marked_unverified"
+                }
                 crate::platforms::AnswerConfidence::Missing => "missing",
             };
 
@@ -1084,9 +1132,17 @@ impl Database {
 
         let mut candidates = Vec::new();
         for row in rows {
-            let (id, import_job_id, ordinal, normalized_json, validation_json, decision, duplicate_of) = row?;
-            let question: RemoteQuestion = serde_json::from_str(&normalized_json)
-                .unwrap_or_else(|_| RemoteQuestion {
+            let (
+                id,
+                import_job_id,
+                ordinal,
+                normalized_json,
+                validation_json,
+                decision,
+                duplicate_of,
+            ) = row?;
+            let question: RemoteQuestion =
+                serde_json::from_str(&normalized_json).unwrap_or_else(|_| RemoteQuestion {
                     remote_id: "corrupted".into(),
                     source_id: "".into(),
                     ordinal,
@@ -2305,9 +2361,11 @@ mod tests {
         connection.execute_batch(MIGRATION_0003).unwrap();
 
         let status: String = connection
-            .query_row("SELECT status FROM import_jobs WHERE id = 'j1'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT status FROM import_jobs WHERE id = 'j1'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(status, "queued");
         let stage: String = connection

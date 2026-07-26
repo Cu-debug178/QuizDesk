@@ -2,12 +2,7 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::{
-    db::Database,
-    imports::service,
-    models::*,
-    platforms::chaoxing::auth::AuthManager,
-};
+use crate::{db::Database, imports::service, models::*, platforms::chaoxing::auth::AuthManager};
 
 pub struct AppState {
     pub database: Mutex<Database>,
@@ -109,10 +104,7 @@ pub fn set_progress_status(
 }
 
 #[tauri::command]
-pub fn open_chaoxing_login(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+pub fn open_chaoxing_login(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.auth_manager.open_login(&app)
 }
 
@@ -175,9 +167,10 @@ pub fn discover_chaoxing_self_tests(
     input: DiscoverSelfTestsInput,
     state: State<'_, AppState>,
 ) -> Result<Vec<RemoteSourceDto>, String> {
-    let sources = state
-        .auth_manager
-        .discover_self_tests(&input.course_id, &input.class_id, &input.cpi)?;
+    let sources =
+        state
+            .auth_manager
+            .discover_self_tests(&input.course_id, &input.class_id, &input.cpi)?;
     Ok(sources
         .into_iter()
         .map(|s| RemoteSourceDto {
@@ -223,10 +216,7 @@ pub fn run_import_pipeline(
 }
 
 #[tauri::command]
-pub fn get_import_job(
-    job_id: String,
-    state: State<'_, AppState>,
-) -> Result<ImportJobDto, String> {
+pub fn get_import_job(job_id: String, state: State<'_, AppState>) -> Result<ImportJobDto, String> {
     with_database(state, |database| database.get_import_job(&job_id))
 }
 

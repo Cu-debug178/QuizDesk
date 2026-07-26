@@ -23,7 +23,8 @@ pub fn run_pipeline(
     let job = db.get_import_job(job_id).map_err(db_err)?;
 
     if job.cancel_requested {
-        db.update_import_job_stage(job_id, "cancelled", job.progress, None).map_err(db_err)?;
+        db.update_import_job_stage(job_id, "cancelled", job.progress, None)
+            .map_err(db_err)?;
         return db.get_import_job(job_id).map_err(db_err);
     }
 
@@ -44,7 +45,8 @@ fn run_queued_to_review(
     data_dir: &Path,
 ) -> Result<ImportJobDto, String> {
     // Stage: authenticating
-    db.update_import_job_stage(job_id, "authenticating", 5, None).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "authenticating", 5, None)
+        .map_err(db_err)?;
     let status = auth_manager.get_status()?;
     if status.status != "connected" {
         db.update_import_job_stage(
@@ -52,12 +54,14 @@ fn run_queued_to_review(
             "failed",
             5,
             Some(&["会话已断开，请重新登录学习通".into()]),
-        ).map_err(db_err)?;
+        )
+        .map_err(db_err)?;
         return db.get_import_job(job_id).map_err(db_err);
     }
 
     // Stage: discovering
-    db.update_import_job_stage(job_id, "discovering", 10, None).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "discovering", 10, None)
+        .map_err(db_err)?;
 
     let job = db.get_import_job(job_id).map_err(db_err)?;
     let sources: Vec<ImportSourceInput> = job
@@ -70,12 +74,8 @@ fn run_queued_to_review(
         .unwrap_or_default();
 
     if sources.is_empty() {
-        db.update_import_job_stage(
-            job_id,
-            "failed",
-            10,
-            Some(&["未找到导入来源".into()]),
-        ).map_err(db_err)?;
+        db.update_import_job_stage(job_id, "failed", 10, Some(&["未找到导入来源".into()]))
+            .map_err(db_err)?;
         return db.get_import_job(job_id).map_err(db_err);
     }
 
@@ -87,13 +87,16 @@ fn run_queued_to_review(
     for (idx, src) in sources.iter().enumerate() {
         let current = db.get_import_job(job_id).map_err(db_err)?;
         if current.cancel_requested {
-            db.update_import_job_stage(job_id, "cancelling", current.progress, None).map_err(db_err)?;
-            db.update_import_job_stage(job_id, "cancelled", current.progress, None).map_err(db_err)?;
+            db.update_import_job_stage(job_id, "cancelling", current.progress, None)
+                .map_err(db_err)?;
+            db.update_import_job_stage(job_id, "cancelled", current.progress, None)
+                .map_err(db_err)?;
             return db.get_import_job(job_id).map_err(db_err);
         }
 
         let progress = 10 + ((idx as i64 + 1) * 60 / total_sources);
-        db.update_import_job_stage(job_id, "fetching", progress, None).map_err(db_err)?;
+        db.update_import_job_stage(job_id, "fetching", progress, None)
+            .map_err(db_err)?;
 
         let remote_source = crate::platforms::RemoteSource {
             id: src.id.clone(),
@@ -126,12 +129,16 @@ fn run_queued_to_review(
         };
 
         // Parse
-        db.update_import_job_stage(job_id, "parsing", progress, None).map_err(db_err)?;
+        db.update_import_job_stage(job_id, "parsing", progress, None)
+            .map_err(db_err)?;
 
         let report = parse_self_test_snapshot(&snapshot);
 
         if let Err(conservation_err) = report.validate_quantity_conservation() {
-            diags.push(format!("来源 {} 数量守恒验证失败: {}", src.title, conservation_err));
+            diags.push(format!(
+                "来源 {} 数量守恒验证失败: {}",
+                src.title, conservation_err
+            ));
         }
 
         for q in &report.complete_questions {
@@ -150,16 +157,20 @@ fn run_queued_to_review(
     }
 
     // Stage: review — insert candidates
-    db.update_import_job_stage(job_id, "review", 80, Some(&diags)).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "review", 80, Some(&diags))
+        .map_err(db_err)?;
 
     let source_json = serde_json::to_string(&sources).unwrap_or_default();
     let mut all_diags = diags;
     all_diags.push(source_json);
 
-    db.update_import_job_stage(job_id, "review", 80, Some(&all_diags)).map_err(db_err)?;
-    db.insert_candidates(job_id, &all_questions).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "review", 80, Some(&all_diags))
+        .map_err(db_err)?;
+    db.insert_candidates(job_id, &all_questions)
+        .map_err(db_err)?;
 
-    db.update_import_job_stage(job_id, "review", 85, Some(&all_diags)).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "review", 85, Some(&all_diags))
+        .map_err(db_err)?;
     db.get_import_job(job_id).map_err(db_err)
 }
 
@@ -175,10 +186,14 @@ pub fn commit_import(
         return Err("导入任务不在待审核状态".into());
     }
 
-    db.update_import_job_stage(job_id, "importing", 90, None).map_err(db_err)?;
-    let question_ids = db.commit_imported_questions(job_id, &job.bank_id, data_dir).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "importing", 90, None)
+        .map_err(db_err)?;
+    let question_ids = db
+        .commit_imported_questions(job_id, &job.bank_id, data_dir)
+        .map_err(db_err)?;
     let diags = vec![format!("成功导入 {} 道题目", question_ids.len())];
-    db.update_import_job_stage(job_id, "completed", 100, Some(&diags)).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "completed", 100, Some(&diags))
+        .map_err(db_err)?;
 
     db.get_import_job(job_id).map_err(db_err)
 }
@@ -194,8 +209,10 @@ pub fn cancel_import(db: &mut Database, job_id: &str) -> Result<ImportJobDto, St
     }
 
     db.request_cancel_import_job(job_id).map_err(db_err)?;
-    db.update_import_job_stage(job_id, "cancelling", job.progress, None).map_err(db_err)?;
-    db.update_import_job_stage(job_id, "cancelled", job.progress, None).map_err(db_err)?;
+    db.update_import_job_stage(job_id, "cancelling", job.progress, None)
+        .map_err(db_err)?;
+    db.update_import_job_stage(job_id, "cancelled", job.progress, None)
+        .map_err(db_err)?;
 
     db.get_import_job(job_id).map_err(db_err)
 }
@@ -442,12 +459,18 @@ mod tests {
             .collect();
         assert_eq!(imported.len(), 2);
 
-        let single = imported.iter().find(|q| q.question_type == "single_choice").unwrap();
+        let single = imported
+            .iter()
+            .find(|q| q.question_type == "single_choice")
+            .unwrap();
         assert_eq!(single.stem, "单选题");
         assert_eq!(single.options.len(), 2);
         assert_eq!(single.answer, "A");
 
-        let fill = imported.iter().find(|q| q.question_type == "fill_blank").unwrap();
+        let fill = imported
+            .iter()
+            .find(|q| q.question_type == "fill_blank")
+            .unwrap();
         assert_eq!(fill.stem, "填空题");
     }
 
@@ -774,7 +797,10 @@ mod tests {
             .unwrap();
         assert_eq!(ids1.len(), 1);
 
-        let before_count = db.list_questions(&bootstrap.active_profile_id).unwrap().len();
+        let before_count = db
+            .list_questions(&bootstrap.active_profile_id)
+            .unwrap()
+            .len();
 
         // Second import of same source
         let sources2 = vec![make_test_source()];
@@ -804,7 +830,10 @@ mod tests {
             .unwrap();
         assert!(ids2.is_empty());
 
-        let after_count = db.list_questions(&bootstrap.active_profile_id).unwrap().len();
+        let after_count = db
+            .list_questions(&bootstrap.active_profile_id)
+            .unwrap()
+            .len();
         assert_eq!(after_count, before_count);
     }
 

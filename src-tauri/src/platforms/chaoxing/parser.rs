@@ -1,12 +1,15 @@
-use crate::platforms::{
-    AnswerConfidence, ParseReport, RemoteQuestion, RemoteSnapshot,
-};
+use crate::platforms::{AnswerConfidence, ParseReport, RemoteQuestion, RemoteSnapshot};
 
 /// Parser version — bump when the parsing logic changes.
 const PARSER_VERSION: &str = "0.2.0";
 
 /// Supported question types.
-const SUPPORTED_TYPES: &[&str] = &["single_choice", "multiple_choice", "true_false", "fill_blank"];
+const SUPPORTED_TYPES: &[&str] = &[
+    "single_choice",
+    "multiple_choice",
+    "true_false",
+    "fill_blank",
+];
 
 /// Parse a self-test HTML snapshot into a ParseReport.
 pub fn parse_self_test_snapshot(snapshot: &RemoteSnapshot) -> ParseReport {
@@ -139,7 +142,8 @@ pub fn parse_completed_assignment_snapshot(snapshot: &RemoteSnapshot) -> ParseRe
         let options = extract_options(&block);
 
         // For assignments: check for official answer first, then student answer
-        let (answer, confidence, _student_answer) = extract_assignment_answers(&block, &question_type);
+        let (answer, confidence, _student_answer) =
+            extract_assignment_answers(&block, &question_type);
 
         let mut question_diags: Vec<String> = Vec::new();
 
@@ -243,7 +247,11 @@ fn extract_assignment_answers(
     if let Some(answer) = official_answer {
         (Some(answer), AnswerConfidence::Official, student_answer)
     } else if let Some(answer) = student_answer {
-        (Some(answer), AnswerConfidence::StudentMarkedUnverified, None)
+        (
+            Some(answer),
+            AnswerConfidence::StudentMarkedUnverified,
+            None,
+        )
     } else {
         (None, AnswerConfidence::Missing, None)
     }
@@ -306,9 +314,7 @@ fn extract_question_blocks(document: &scraper::Html) -> Vec<QuestionBlock> {
     }
 
     // Fallback: try divs with answer-related classes
-    if let Ok(fallback) =
-        scraper::Selector::parse("div.answerBg, div.mark_answer, div.test_main")
-    {
+    if let Ok(fallback) = scraper::Selector::parse("div.answerBg, div.mark_answer, div.test_main") {
         let elements: Vec<_> = document.select(&fallback).collect();
         if !elements.is_empty() {
             return elements
@@ -373,13 +379,7 @@ fn extract_stem(block: &QuestionBlock) -> String {
 
 /// Extract options from the block.
 fn extract_options(block: &QuestionBlock) -> Vec<String> {
-    let option_selectors = [
-        ".mark_letter",
-        ".option",
-        ".answer-option",
-        ".choice",
-        "li",
-    ];
+    let option_selectors = [".mark_letter", ".option", ".answer-option", ".choice", "li"];
 
     for selector_str in &option_selectors {
         if let Ok(selector) = scraper::Selector::parse(selector_str) {
@@ -388,9 +388,7 @@ fn extract_options(block: &QuestionBlock) -> Vec<String> {
             if items.len() >= 2 {
                 let options: Vec<String> = items
                     .into_iter()
-                    .map(|item| {
-                        item.text().collect::<Vec<_>>().join(" ").trim().to_owned()
-                    })
+                    .map(|item| item.text().collect::<Vec<_>>().join(" ").trim().to_owned())
                     .filter(|s| !s.is_empty())
                     .collect();
                 if options.len() >= 2 {
@@ -419,7 +417,10 @@ fn extract_options(block: &QuestionBlock) -> Vec<String> {
 }
 
 /// Extract answer and confidence from the block.
-fn extract_answer(block: &QuestionBlock, question_type: &str) -> (Option<String>, AnswerConfidence) {
+fn extract_answer(
+    block: &QuestionBlock,
+    question_type: &str,
+) -> (Option<String>, AnswerConfidence) {
     // Try official answer selectors first
     let answer_selectors = [
         ".mark_answer",
@@ -469,31 +470,32 @@ fn normalize_answer(raw: &str, question_type: &str) -> String {
         "true_false" => {
             if cleaned.contains('对') || cleaned.contains('T') || cleaned.contains("正确") {
                 "T".into()
-            } else if cleaned.contains('错') || cleaned.contains('F') || cleaned.contains("错误") {
+            } else if cleaned.contains('错') || cleaned.contains('F') || cleaned.contains("错误")
+            {
                 "F".into()
             } else {
                 cleaned
             }
         }
-        "fill_blank" => {
-            cleaned
-                .split(|c: char| c == '|' || c == ';' || c == '；' || c == '、' || c == ',')
-                .map(|s| s.trim().to_owned())
-                .collect::<Vec<_>>()
-                .join("|")
-        }
+        "fill_blank" => cleaned
+            .split(|c: char| c == '|' || c == ';' || c == '；' || c == '、' || c == ',')
+            .map(|s| s.trim().to_owned())
+            .collect::<Vec<_>>()
+            .join("|"),
         "multiple_choice" => {
-            let mut letters: Vec<char> = cleaned
-                .chars()
-                .filter(|c| c.is_ascii_uppercase())
-                .collect();
+            let mut letters: Vec<char> =
+                cleaned.chars().filter(|c| c.is_ascii_uppercase()).collect();
             letters.sort_unstable();
             letters.dedup();
             letters.into_iter().collect()
         }
         _ => {
             // single_choice: just the first letter
-            cleaned.chars().next().map(|c| c.to_string()).unwrap_or_default()
+            cleaned
+                .chars()
+                .next()
+                .map(|c| c.to_string())
+                .unwrap_or_default()
         }
     }
 }
@@ -651,7 +653,10 @@ mod tests {
         let report = parse_self_test_snapshot(&snapshot);
 
         assert_eq!(report.source_question_count, 0);
-        assert!(report.diagnostics.iter().any(|d| d.contains("未发现任何题目")));
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("未发现任何题目")));
     }
 
     #[test]
@@ -683,7 +688,10 @@ mod tests {
         assert_eq!(snapshot1.sha256, snapshot2.sha256);
         let report1 = parse_self_test_snapshot(&snapshot1);
         let report2 = parse_self_test_snapshot(&snapshot2);
-        assert_eq!(report1.complete_questions.len(), report2.complete_questions.len());
+        assert_eq!(
+            report1.complete_questions.len(),
+            report2.complete_questions.len()
+        );
         assert_eq!(report1.source_question_count, report2.source_question_count);
     }
 
@@ -702,7 +710,10 @@ mod tests {
 
         let q = &report.complete_questions[0];
         assert_eq!(q.answer.as_deref(), Some("A"));
-        assert_eq!(q.answer_confidence, AnswerConfidence::StudentMarkedUnverified);
+        assert_eq!(
+            q.answer_confidence,
+            AnswerConfidence::StudentMarkedUnverified
+        );
     }
 
     // ── Assignment parser tests ──
@@ -742,7 +753,10 @@ mod tests {
 
         let q = &report.complete_questions[0];
         assert_eq!(q.answer.as_deref(), Some("B"));
-        assert_eq!(q.answer_confidence, AnswerConfidence::StudentMarkedUnverified);
+        assert_eq!(
+            q.answer_confidence,
+            AnswerConfidence::StudentMarkedUnverified
+        );
     }
 
     #[test]

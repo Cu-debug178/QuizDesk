@@ -11,14 +11,14 @@ use secrecy::{ExposeSecret, SecretString};
 use sha2::Digest;
 
 use crate::platforms::chaoxing::models::{
-        ChaoxingAccountInfo, ChaoxingAssignmentItem, ChaoxingAssignmentListResponse,
-        ChaoxingCourseChannel, ChaoxingCourseListResponse,
-        ChaoxingSelfTestItem, ChaoxingSelfTestListResponse,
-    };
-    use crate::platforms::{
-        AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSource, RemoteSourceKind,
-        RemoteSnapshot,
-    };
+    ChaoxingAccountInfo, ChaoxingAssignmentItem, ChaoxingAssignmentListResponse,
+    ChaoxingCourseChannel, ChaoxingCourseListResponse, ChaoxingSelfTestItem,
+    ChaoxingSelfTestListResponse,
+};
+use crate::platforms::{
+    AccountIdentity, PlatformError, Provider, RemoteCourse, RemoteSnapshot, RemoteSource,
+    RemoteSourceKind,
+};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_INTERVAL: Duration = Duration::from_millis(600);
@@ -33,39 +33,53 @@ fn sanitize_url_for_log(url: &str) -> String {
         Err(_) => return "<redacted-url>".into(),
     };
     let sensitive_params = [
-        "password", "passwd", "pwd", "token", "access_token", "auth", "authorization",
-        "cookie", "session", "jsessionid", "phone", "mobile", "tel", "mobileNum",
-        "uname", "name", "uid", "schoolid", "fid",
+        "password",
+        "passwd",
+        "pwd",
+        "token",
+        "access_token",
+        "auth",
+        "authorization",
+        "cookie",
+        "session",
+        "jsessionid",
+        "phone",
+        "mobile",
+        "tel",
+        "mobileNum",
+        "uname",
+        "name",
+        "uid",
+        "schoolid",
+        "fid",
     ];
     {
         let pairs: Vec<_> = parsed
-        .query_pairs()
-        .map(|(key, value)| {
-            let lower = key.to_lowercase();
-            let redacted = sensitive_params.iter().any(|param| lower.contains(param));
-            if redacted {
-                (key.to_string(), "REDACTED".to_string())
-            } else {
-                (key.to_string(), value.to_string())
+            .query_pairs()
+            .map(|(key, value)| {
+                let lower = key.to_lowercase();
+                let redacted = sensitive_params.iter().any(|param| lower.contains(param));
+                if redacted {
+                    (key.to_string(), "REDACTED".to_string())
+                } else {
+                    (key.to_string(), value.to_string())
+                }
+            })
+            .collect();
+        parsed.query_pairs_mut().clear();
+        {
+            let mut serializer = parsed.query_pairs_mut();
+            for (key, value) in &pairs {
+                serializer.append_pair(key, value);
             }
-        })
-        .collect();
-    parsed.query_pairs_mut().clear();
-    {
-        let mut serializer = parsed.query_pairs_mut();
-        for (key, value) in &pairs {
-            serializer.append_pair(key, value);
         }
-    }
     }
     parsed.to_string()
 }
 
 fn classify_status(_url: &str, status: StatusCode, body: &str) -> PlatformError {
     match status {
-        StatusCode::TOO_MANY_REQUESTS => {
-            PlatformError::RateLimited("HTTP 429".into())
-        }
+        StatusCode::TOO_MANY_REQUESTS => PlatformError::RateLimited("HTTP 429".into()),
         StatusCode::FORBIDDEN => PlatformError::PermissionDenied,
         StatusCode::UNAUTHORIZED => PlatformError::SessionExpired,
         s if s.is_server_error() => PlatformError::Network(format!(
@@ -140,10 +154,7 @@ impl ChaoxingClient {
         }
     }
 
-    pub fn set_session_cookies(
-        &mut self,
-        cookies: &[String],
-    ) {
+    pub fn set_session_cookies(&mut self, cookies: &[String]) {
         let joined = cookies.join("; ");
         *self.session_cookies.lock().unwrap() = Some(joined);
     }
@@ -196,8 +207,7 @@ impl ChaoxingClient {
             }
 
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let retry = parse_retry_after(response.headers())
-                    .unwrap_or(backoff);
+                let retry = parse_retry_after(response.headers()).unwrap_or(backoff);
                 tokio::time::sleep(retry).await;
                 continue;
             }
@@ -284,9 +294,7 @@ impl ChaoxingClient {
         Ok(body)
     }
 
-    pub async fn discover_account_info(
-        &self,
-    ) -> Result<AccountIdentity, PlatformError> {
+    pub async fn discover_account_info(&self) -> Result<AccountIdentity, PlatformError> {
         let url = "https://mooc1.chaoxing.com/mooc-ans/user/info";
         let info: ChaoxingAccountInfo = self.get_json(url).await?;
         if info.result != Some(1) {
@@ -308,9 +316,7 @@ impl ChaoxingClient {
         })
     }
 
-    pub async fn discover_courses(
-        &self,
-    ) -> Result<Vec<RemoteCourse>, PlatformError> {
+    pub async fn discover_courses(&self) -> Result<Vec<RemoteCourse>, PlatformError> {
         let url = "https://mooc1.chaoxing.com/visit/interaction";
         let response: ChaoxingCourseListResponse = self.get_json(url).await?;
         if response.result != Some(1) {
@@ -321,7 +327,9 @@ impl ChaoxingClient {
             .into_iter()
             .filter_map(|ch: ChaoxingCourseChannel| {
                 let course_id = ch.course_id?;
-                let name = ch.course_name.unwrap_or_else(|| format!("课程 {}", course_id));
+                let name = ch
+                    .course_name
+                    .unwrap_or_else(|| format!("课程 {}", course_id));
                 let class_name = ch.class_name;
                 let school_name = ch.school_name;
                 let source_count = ch
@@ -477,7 +485,8 @@ impl ChaoxingClient {
         }
 
         let lower = body.to_lowercase();
-        if lower.contains("验证码") || lower.contains("captcha") || lower.contains("verification") {
+        if lower.contains("验证码") || lower.contains("captcha") || lower.contains("verification")
+        {
             return Err(PlatformError::InteractiveLoginRequired);
         }
         if lower.contains("sso") || lower.contains("统一认证") {
@@ -502,7 +511,16 @@ impl ChaoxingClient {
         let account = AccountIdentity {
             provider: Provider::Chaoxing,
             display_name: format!("学习通用户 {}", phone),
-            username_hint: Some(phone.chars().rev().take(4).collect::<String>().chars().rev().collect()),
+            username_hint: Some(
+                phone
+                    .chars()
+                    .rev()
+                    .take(4)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect(),
+            ),
             school_name: None,
         };
 
@@ -527,9 +545,8 @@ mod tests {
 
     #[test]
     fn sanitizes_token_and_session_params() {
-        let result = sanitize_url_for_log(
-            "https://example.com/api?token=abc123&session=xyz&page=1",
-        );
+        let result =
+            sanitize_url_for_log("https://example.com/api?token=abc123&session=xyz&page=1");
         assert!(!result.contains("abc123"));
         assert!(!result.contains("xyz"));
         assert!(result.contains("page=1"));
@@ -537,9 +554,8 @@ mod tests {
 
     #[test]
     fn sanitizes_phone_params() {
-        let result = sanitize_url_for_log(
-            "https://example.com/login?phone=13800138000&password=mypass",
-        );
+        let result =
+            sanitize_url_for_log("https://example.com/login?phone=13800138000&password=mypass");
         assert!(!result.contains("13800138000"));
         assert!(!result.contains("mypass"));
     }
@@ -558,11 +574,7 @@ mod tests {
 
     #[test]
     fn classify_status_returns_rate_limited_for_429() {
-        let err = classify_status(
-            "https://example.com",
-            StatusCode::TOO_MANY_REQUESTS,
-            "",
-        );
+        let err = classify_status("https://example.com", StatusCode::TOO_MANY_REQUESTS, "");
         assert!(matches!(err, PlatformError::RateLimited(_)));
     }
 
@@ -593,7 +605,10 @@ mod quick_login_tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/fanyalogin"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{\"status\":true,\"msg\":\"登录成功\"}"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("{\"status\":true,\"msg\":\"登录成功\"}"),
+            )
             .mount(&server)
             .await;
 
@@ -622,7 +637,10 @@ mod quick_login_tests {
         let password = SecretString::from("test-password".to_owned());
 
         let result = client.quick_login_to(&url, "13800138000", password).await;
-        assert!(matches!(result, Err(PlatformError::InteractiveLoginRequired)));
+        assert!(matches!(
+            result,
+            Err(PlatformError::InteractiveLoginRequired)
+        ));
     }
 
     #[tokio::test]
@@ -639,7 +657,10 @@ mod quick_login_tests {
         let password = SecretString::from("test-password".to_owned());
 
         let result = client.quick_login_to(&url, "13800138000", password).await;
-        assert!(matches!(result, Err(PlatformError::InteractiveLoginRequired)));
+        assert!(matches!(
+            result,
+            Err(PlatformError::InteractiveLoginRequired)
+        ));
     }
 
     #[tokio::test]
@@ -722,9 +743,10 @@ mod discovery_tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/mooc-ans/user/info"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"result":0,"msg":"未登录"}),
-            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"result":0,"msg":"未登录"})),
+            )
             .mount(&server)
             .await;
 
@@ -769,21 +791,22 @@ mod discovery_tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/mooc-ans/course/question/100/1/list"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({
-                    "result": 1,
-                    "data": [
-                        {"examId": 1001, "title": "第一章", "questionCount": 10, "type": "self_test"},
-                        {"examId": 1002, "title": "第二章", "questionCount": 15, "type": "self_test"}
-                    ]
-                }),
-            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": 1,
+                "data": [
+                    {"examId": 1001, "title": "第一章", "questionCount": 10, "type": "self_test"},
+                    {"examId": 1002, "title": "第二章", "questionCount": 15, "type": "self_test"}
+                ]
+            })))
             .mount(&server)
             .await;
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let response: crate::platforms::chaoxing::models::ChaoxingSelfTestListResponse = client
-            .get_json(&format!("{}/mooc-ans/course/question/100/1/list", server.uri()))
+            .get_json(&format!(
+                "{}/mooc-ans/course/question/100/1/list",
+                server.uri()
+            ))
             .await
             .unwrap();
         let data = response.data.unwrap();
@@ -811,7 +834,10 @@ mod discovery_tests {
 
         let client = ChaoxingClient::new_insecure(&server.uri());
         let response: crate::platforms::chaoxing::models::ChaoxingAssignmentListResponse = client
-            .get_json(&format!("{}/mooc-ans/course/assignment/100/1/list", server.uri()))
+            .get_json(&format!(
+                "{}/mooc-ans/course/assignment/100/1/list",
+                server.uri()
+            ))
             .await
             .unwrap();
         let data = response.data.unwrap();
