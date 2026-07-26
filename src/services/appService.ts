@@ -12,6 +12,15 @@ import type {
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
 
+/**
+ * 是否运行在浏览器演示模式（没有 Rust 后端）。
+ *
+ * 演示模式下**不会**连接任何真实平台：快捷登录不发送密码、课程与题目
+ * 全部是写死的示例数据。界面必须据此显著提示用户，否则演示数据和
+ * 真实抓取的数据长得一模一样，无从分辨。
+ */
+export const isMockBackend = () => !isTauri()
+
 // 浏览器预览专用的 mock 后端，必须懒加载：静态 import 会把约 300KB 的
 // 演示题库 JSON 连进桌面端启动包并逐帧解析，而 Tauri 路径一个字节都用不到。
 let mockPromise: Promise<typeof import('./browserService')['browserService']> | null = null

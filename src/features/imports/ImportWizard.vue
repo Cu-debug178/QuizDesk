@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { BookOpen, Check, FileText, LogOut, RefreshCw } from 'lucide-vue-next'
+import { ArrowLeft, BookOpen, Check, FileText, LogOut, MonitorSmartphone, RefreshCw } from 'lucide-vue-next'
+import { isMockBackend } from '../../services/appService'
 import { usePlatformStore } from '../../stores/platform'
 import { useWorkspaceStore } from '../../stores/workspace'
 import type { RemoteCourse } from '../../types/app'
@@ -19,6 +20,7 @@ const phone = ref('')
 const password = ref('')
 const targetBankId = ref('')
 const creating = ref(false)
+const mockMode = isMockBackend()
 
 const availableBanks = computed(() =>
   workspace.banks.filter((bank) => workspace.subjectById.get(bank.subjectId) !== undefined),
@@ -61,6 +63,12 @@ async function disconnect() {
   step.value = 'login'
 }
 
+/** 返回上一步。登录步是第一步，所以从课程页回退等于回到登录页。 */
+function goBack() {
+  if (step.value === 'sources') step.value = 'courses'
+  else if (step.value === 'courses') step.value = 'login'
+}
+
 async function startImport() {
   const sources = platform.buildSourceInputs()
   if (!sources.length || !targetBankId.value) return
@@ -92,6 +100,16 @@ async function startImport() {
       <li class="step-chip" :class="{ active: step === 'courses' }" :aria-current="step === 'courses' ? 'step' : undefined">2 · 选择课程</li>
       <li class="step-chip" :class="{ active: step === 'sources' }" :aria-current="step === 'sources' ? 'step' : undefined">3 · 选择来源</li>
     </ol>
+
+    <!-- 演示模式必须显眼：这里的“登录”不发密码、课程与题目全是假数据，
+         不提示的话和真实抓取结果长得一模一样。 -->
+    <div v-if="mockMode" class="mock-banner" role="status">
+      <MonitorSmartphone :size="16" aria-hidden="true" />
+      <div>
+        <strong>浏览器演示模式 · 数据均为示例</strong>
+        <p>此模式不会连接学习通，输入的密码不会发送到任何地方。要导入真实题目，请运行桌面版：<code>npm run tauri dev</code></p>
+      </div>
+    </div>
 
     <div v-if="platform.error" class="error-banner" role="alert">{{ platform.error }}</div>
     <div v-if="platform.loading" class="busy">
@@ -136,6 +154,9 @@ async function startImport() {
     <!-- Step 2: courses -->
     <section v-else-if="step === 'courses'" class="panel">
       <div class="panel-head">
+        <button type="button" class="link-button" @click="goBack">
+          <ArrowLeft :size="14" aria-hidden="true" /> 返回登录
+        </button>
         <h2>选择课程</h2>
         <button type="button" class="link-button" @click="platform.loadCourses()">
           <RefreshCw :size="14" aria-hidden="true" /> 刷新
@@ -160,7 +181,9 @@ async function startImport() {
     <!-- Step 3: sources -->
     <section v-else class="panel">
       <div class="panel-head">
-        <button type="button" class="link-button" @click="step = 'courses'">← 返回课程</button>
+        <button type="button" class="link-button" @click="goBack">
+          <ArrowLeft :size="14" aria-hidden="true" /> 返回课程
+        </button>
         <h2>{{ platform.selectedCourse?.name }}</h2>
       </div>
 
@@ -207,6 +230,17 @@ async function startImport() {
 
 <style scoped>
 .wizard { display: flex; flex-direction: column; gap: 16px; }
+.mock-banner {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
+  border: 1px solid var(--amber); border-radius: 8px;
+  background: var(--amber-soft); color: var(--amber);
+}
+.mock-banner strong { display: block; font-size: 13px; }
+.mock-banner p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; }
+.mock-banner code {
+  padding: 1px 5px; border-radius: 4px;
+  background: rgb(255 255 255 / 0.6); font-size: 12px;
+}
 .steps { display: flex; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .step-chip {
   font-size: 12px; padding: 4px 10px; border-radius: 999px;

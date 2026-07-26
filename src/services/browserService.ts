@@ -435,12 +435,14 @@ export const browserService = {
   },
 
   async completeChaoxingLogin(): Promise<PlatformAccountStatus> {
-    browserPlatform.status = connectedStatus('学习通用户')
+    browserPlatform.status = connectedStatus('演示账号（未连接学习通）')
     return browserPlatform.status
   },
 
   async quickChaoxingLogin(phone: string, _password: string): Promise<PlatformAccountStatus> {
-    browserPlatform.status = connectedStatus(`学习通用户 ${phone.slice(-4)}`, phone.slice(-4))
+    // 密码在演示模式下被直接丢弃，不做任何网络请求——这里不能给人
+    // “已经登录成功”的错觉，所以显示名里明确写上“演示”。
+    browserPlatform.status = connectedStatus(`演示账号 ${phone.slice(-4)}（未连接学习通）`, phone.slice(-4))
     return browserPlatform.status
   },
 
@@ -457,11 +459,11 @@ export const browserService = {
     return [
       {
         id: '100-1', courseId: '100', classId: '1', cpi: 'demo-cpi',
-        name: 'Java 程序设计', className: '1班', schoolName: '示例大学', sourceCount: 2,
+        name: '【演示数据】Java 程序设计', className: '1班', schoolName: '示例大学', sourceCount: 2,
       },
       {
         id: '200-2', courseId: '200', classId: '2', cpi: 'demo-cpi',
-        name: '数据结构', className: '2班', schoolName: '示例大学', sourceCount: 1,
+        name: '【演示数据】数据结构', className: '2班', schoolName: '示例大学', sourceCount: 1,
       },
     ]
   },
