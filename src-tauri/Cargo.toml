@@ -29,3 +29,10 @@ sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json"] }
+url = "2"
+scraper = "0.23"
+secrecy = { version = "0.10", features = ["serde"] }
+
+[dev-dependencies]
+wiremock = "0.6"
