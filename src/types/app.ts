@@ -124,6 +124,103 @@ export const sessionReportSchema = z.object({
   elapsedMs: z.number().int().nonnegative(),
 })
 
+export const providerSchema = z.enum(['chaoxing'])
+export const accountStatusSchema = z.enum(['connected', 'expired', 'disconnected'])
+export const remoteSourceKindSchema = z.enum(['self_test', 'completed_assignment', 'published_exam'])
+export const answerConfidenceSchema = z.enum(['official', 'student_marked_unverified', 'missing'])
+export const importStageSchema = z.enum([
+  'queued', 'authenticating', 'discovering', 'fetching', 'parsing',
+  'review', 'importing', 'completed', 'failed', 'cancelling', 'cancelled',
+])
+export const candidateDecisionSchema = z.enum(['pending', 'accepted', 'rejected'])
+
+export const platformAccountSchema = z.object({
+  id: z.string(),
+  provider: providerSchema,
+  displayName: z.string(),
+  usernameHint: z.string().nullable(),
+  authMethod: z.string(),
+  status: accountStatusSchema,
+  lastAuthenticatedAt: z.string().nullable(),
+})
+
+export const remoteCourseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  className: z.string().nullable(),
+  schoolName: z.string().nullable(),
+  sourceCount: z.number().int().nonnegative(),
+})
+
+export const remoteSourceSchema = z.object({
+  id: z.string(),
+  provider: providerSchema,
+  courseId: z.string(),
+  remoteKind: remoteSourceKindSchema,
+  title: z.string(),
+  questionCount: z.number().int().nonnegative().nullable(),
+  remoteUrlRedacted: z.string(),
+})
+
+const supportedQuestionTypes = ['single_choice', 'multiple_choice', 'true_false', 'fill_blank'] as const
+
+export const remoteQuestionSchema = z.object({
+  remoteId: z.string().min(1),
+  sourceId: z.string().min(1),
+  ordinal: z.number().int().nonnegative(),
+  questionType: z.string(),
+  supported: z.boolean(),
+  stem: z.string(),
+  options: z.array(z.string()),
+  answer: z.string().nullable(),
+  answerConfidence: answerConfidenceSchema,
+  analysis: z.string().nullable(),
+  diagnostics: z.array(z.string()),
+  rawLocation: z.string().min(1),
+}).refine(
+  ({ supported, questionType }) => {
+    if (supported && !(supportedQuestionTypes as readonly string[]).includes(questionType)) return false
+    return true
+  },
+  { message: '不支持的题型不能伪装为已支持题型' },
+)
+
+export const parseReportSchema = z.object({
+  parserVersion: z.string().min(1),
+  snapshotSha256: z.string().min(1),
+  sourceQuestionCount: z.number().int().nonnegative(),
+  completeQuestions: z.array(remoteQuestionSchema),
+  partialQuestions: z.array(remoteQuestionSchema),
+  unsupportedQuestions: z.array(remoteQuestionSchema),
+  diagnostics: z.array(z.string()),
+}).refine(
+  ({ sourceQuestionCount, completeQuestions, partialQuestions, unsupportedQuestions }) => {
+    return sourceQuestionCount === completeQuestions.length + partialQuestions.length + unsupportedQuestions.length
+  },
+  { message: '源题目数量必须等于解析出的各类题目数量之和' },
+)
+
+export const importJobSchema = z.object({
+  id: z.string(),
+  provider: providerSchema,
+  accountId: z.string(),
+  stage: importStageSchema,
+  retryCount: z.number().int().nonnegative(),
+  diagnosticsJson: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+
+export const importCandidateSchema = z.object({
+  id: z.string(),
+  importJobId: z.string(),
+  ordinal: z.number().int().nonnegative(),
+  normalizedQuestionJson: z.string(),
+  validationJson: z.string().nullable(),
+  decision: candidateDecisionSchema,
+  duplicateOfQuestionId: z.string().nullable(),
+})
+
 export type Progress = z.infer<typeof progressSchema>
 export type Profile = z.infer<typeof profileSchema>
 export type Subject = z.infer<typeof subjectSchema>
@@ -176,3 +273,16 @@ export interface OverrideAttemptInput {
 
 export type QuizMode = 'quiz' | 'study' | 'mistakes'
 export type ProgressStatus = Progress['status']
+export type Provider = z.infer<typeof providerSchema>
+export type AccountStatus = z.infer<typeof accountStatusSchema>
+export type RemoteSourceKind = z.infer<typeof remoteSourceKindSchema>
+export type AnswerConfidence = z.infer<typeof answerConfidenceSchema>
+export type ImportStage = z.infer<typeof importStageSchema>
+export type CandidateDecision = z.infer<typeof candidateDecisionSchema>
+export type PlatformAccount = z.infer<typeof platformAccountSchema>
+export type RemoteCourse = z.infer<typeof remoteCourseSchema>
+export type RemoteSource = z.infer<typeof remoteSourceSchema>
+export type RemoteQuestion = z.infer<typeof remoteQuestionSchema>
+export type ParseReport = z.infer<typeof parseReportSchema>
+export type ImportJob = z.infer<typeof importJobSchema>
+export type ImportCandidate = z.infer<typeof importCandidateSchema>

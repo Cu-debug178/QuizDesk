@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bootstrapSchema, keyChordSchema, profilePreferencesSchema } from './app'
+import { bootstrapSchema, keyChordSchema, parseReportSchema, platformAccountSchema, profilePreferencesSchema, remoteQuestionSchema } from './app'
 import type { SessionQuestionInput } from './app'
 
 function validBootstrap() {
@@ -86,5 +86,89 @@ describe('application contracts', () => {
     })
 
     expect(parsed.questions[0]?.progress.lastReviewedAt).toBe(timestamp)
+  })
+})
+
+describe('platform import contracts', () => {
+  it('platformAccountSchema rejects an unknown provider', () => {
+    expect(() => platformAccountSchema.parse({
+      id: 'a1', provider: 'unknown_platform', displayName: '用户', authMethod: 'webview',
+      status: 'connected', lastAuthenticatedAt: null,
+    })).toThrow()
+  })
+
+  it('platformAccountSchema rejects an unknown status', () => {
+    expect(() => platformAccountSchema.parse({
+      id: 'a1', provider: 'chaoxing', displayName: '用户', authMethod: 'webview',
+      status: 'banned', lastAuthenticatedAt: null,
+    })).toThrow()
+  })
+
+  it('remoteQuestionSchema rejects unsupported types disguised as fill_blank', () => {
+    const result = remoteQuestionSchema.safeParse({
+      remoteId: 'r1', sourceId: 's1', ordinal: 1,
+      questionType: 'short_answer', supported: true,
+      stem: '题干', options: [],
+      answer: null, answerConfidence: 'missing',
+      analysis: null, diagnostics: [], rawLocation: 'course/1',
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('remoteQuestionSchema accepts a supported fill_blank', () => {
+    const result = remoteQuestionSchema.safeParse({
+      remoteId: 'r1', sourceId: 's1', ordinal: 1,
+      questionType: 'fill_blank', supported: true,
+      stem: '题干', options: [],
+      answer: '答案', answerConfidence: 'official',
+      analysis: null, diagnostics: [], rawLocation: 'course/1',
+    })
+    expect(result.success).toBe(true)
+  })
+
+  it('parseReportSchema validates quantity conservation', () => {
+    const valid = {
+      parserVersion: '1.0.0', snapshotSha256: 'abc', sourceQuestionCount: 2,
+      completeQuestions: [
+        { remoteId: 'q1', sourceId: 's1', ordinal: 1, questionType: 'single_choice', supported: true,
+          stem: 'stem', options: ['A. opt'], answer: 'A', answerConfidence: 'official',
+          analysis: null, diagnostics: [], rawLocation: 'c/1' },
+      ],
+      partialQuestions: [],
+      unsupportedQuestions: [
+        { remoteId: 'q2', sourceId: 's1', ordinal: 2, questionType: 'short_answer', supported: false,
+          stem: 'stem', options: [], answer: null, answerConfidence: 'missing',
+          analysis: null, diagnostics: [], rawLocation: 'c/2' },
+      ],
+      diagnostics: [],
+    }
+    expect(parseReportSchema.safeParse(valid).success).toBe(true)
+  })
+
+  it('parseReportSchema rejects report with mismatched question count', () => {
+    const invalid = {
+      parserVersion: '1.0.0', snapshotSha256: 'abc', sourceQuestionCount: 3,
+      completeQuestions: [],
+      partialQuestions: [],
+      unsupportedQuestions: [],
+      diagnostics: [],
+    }
+    expect(() => parseReportSchema.parse(invalid)).toThrow()
+  })
+
+  it('remoteQuestionSchema requires a stable remote id', () => {
+    expect(() => remoteQuestionSchema.parse({
+      remoteId: '', sourceId: 's1', ordinal: 1, questionType: 'single_choice', supported: true,
+      stem: 'stem', options: ['A. opt'], answer: 'A', answerConfidence: 'official',
+      analysis: null, diagnostics: [], rawLocation: 'c/1',
+    })).toThrow()
+  })
+
+  it('remoteQuestionSchema requires a raw location', () => {
+    expect(() => remoteQuestionSchema.parse({
+      remoteId: 'r1', sourceId: 's1', ordinal: 1, questionType: 'single_choice', supported: true,
+      stem: 'stem', options: ['A. opt'], answer: 'A', answerConfidence: 'official',
+      analysis: null, diagnostics: [], rawLocation: '',
+    })).toThrow()
   })
 })
